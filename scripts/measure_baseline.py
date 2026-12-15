@@ -67,12 +67,15 @@ def main():
     set_seed(args.seed)
     model_names = ("bilstm", "transformer", "mamba", "hybrid")
     models_for_check = {name: build_model(name, config) for name in model_names}
+    parameter_tolerance = float(config["model"]["parameter_match_tolerance"])
     parameter_report = assert_parameter_match(
         models_for_check,
-        tolerance=float(config["model"]["parameter_match_tolerance"]),
+        tolerance=parameter_tolerance,
         hard_limit=float(config["model"]["parameter_match_hard_limit"]),
     )
     del models_for_check
+    if float(parameter_report["relative_spread"]) > parameter_tolerance:
+        raise RuntimeError("The measured full-model parameter spread exceeds the target tolerance.")
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     report = {
