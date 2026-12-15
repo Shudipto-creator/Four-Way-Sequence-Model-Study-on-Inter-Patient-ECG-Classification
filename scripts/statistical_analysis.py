@@ -183,6 +183,79 @@ def main():
             single_frame.to_markdown(index=False), encoding="utf-8"
         )
 
+    # H1 context gain: compare identical held-out beats and patients across durations.
+    context_rows = []
+    class_rows = []
+    windows = sorted({float(value) for value in mitbih["window_s"].dropna().tolist()})
+    window_pairs = [
+        (short, long)
+        for short, long in ((0.8, 3.0), (0.8, 12.0))
+        if short in windows and long in windows
+    ]
+    for (protocol, model_name), group in mitbih.groupby(
+        ["protocol", "model"], dropna=False
+    ):
+        for short_window, long_window in window_pairs:
+            short_group = group.loc[group["window_s"] == short_window]
+            long_group = group.loc[group["window_s"] == long_window]
+            matched_seeds = sorted(
+                {int(value) for value in short_group["seed"].tolist()}
+                & {int(value) for value in long_group["seed"].tolist()}
+            )
+            if not matched_seeds:
+                continue
+            anchor = cache[(protocol, short_window, matched_seeds[0], model_name)]
+            short_predictions, long_predictions = {}, {}
+            for run_seed in matched_seeds:
+                short_out = cache[(protocol, short_window, run_seed, model_name)]
+                long_out = cache[(protocol, long_window, run_seed, model_name)]
+                verify_aligned(anchor, short_out, f"{protocol}, {model_name}, {short_window}s")
+                verify_aligned(anchor, long_out, f"{protocol}, {model_name}, {long_window}s")
+                short_predictions[run_seed] = short_out["y_pred"]
+                long_predictions[run_seed] = long_out["y_pred"]
+            macro = cluster_bootstrap_seed_averaged_paired_macro_f1(
+                anchor["y_true"], long_predictions, short_predictions,
+                anchor["subject_groups"], labels=(0, 1, 2, 3),
+                n_resamples=args.resamples, confidence=0.95,
+                seed=args.seed + sum(ord(char) for char in model_name)
+                + int(round(long_window * 100)),
+            )
+            context_rows.append({
+                "protocol": protocol, "model": model_name,
+                "short_window_s": short_window, "long_window_s": long_window,
+                "seed_ids": ",".join(str(value) for value in matched_seeds),
+                **macro, "timestamp": utc_timestamp(), "git_commit": get_git_commit(),
+            })
+            for class_id, class_name in ((1, "S"), (2, "V"), (3, "F")):
+                class_result = cluster_bootstrap_seed_averaged_paired_macro_f1(
+                    anchor["y_true"], long_predictions, short_predictions,
+                    anchor["subject_groups"], labels=(class_id,),
+                    n_resamples=args.resamples, confidence=0.95,
+                    seed=args.seed + class_id * 1000
+                    + sum(ord(char) for char in model_name)
+                    + int(round(long_window * 100)),
+                )
+                class_rows.append({
+                    "protocol": protocol, "model": model_name,
+                    "class": class_name, "class_id": class_id,
+                    "short_window_s": short_window, "long_window_s": long_window,
+                    "seed_ids": ",".join(str(value) for value in matched_seeds),
+                    **class_result,
+                    "timestamp": utc_timestamp(), "git_commit": get_git_commit(),
+                })
+    if context_rows:
+        context_frame = pd.DataFrame(context_rows)
+        context_frame.to_csv(output / "context_gain_seed_averaged.csv", index=False)
+        (output / "context_gain_seed_averaged.md").write_text(
+            context_frame.to_markdown(index=False), encoding="utf-8"
+        )
+    if class_rows:
+        class_frame = pd.DataFrame(class_rows)
+        class_frame.to_csv(output / "context_class_gain_seed_averaged.csv", index=False)
+        (output / "context_class_gain_seed_averaged.md").write_text(
+            class_frame.to_markdown(index=False), encoding="utf-8"
+        )
+
     efficiency_path = root / "efficiency.csv"
     if not efficiency_path.is_file():
         print("No efficiency.csv found. Scaling law fits were not generated.")
