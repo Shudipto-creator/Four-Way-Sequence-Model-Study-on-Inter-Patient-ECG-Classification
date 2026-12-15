@@ -1,13 +1,18 @@
 """Generate report tables only from recorded experimental CSV rows."""
 from __future__ import annotations
 
+import argparse
 from pathlib import Path
 
 import pandas as pd
 
 
 def main():
-    root = Path("results")
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--results", default="results")
+    parser.add_argument("--config", default="configs/base.yaml")
+    args = parser.parse_args()
+    root = Path(args.results)
     output = root / "tables"
     output.mkdir(parents=True, exist_ok=True)
     runs_path = root / "runs.csv"
