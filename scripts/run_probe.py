@@ -81,7 +81,8 @@ def main():
         loader = DataLoader(dataset, batch_size=1, shuffle=False)
         result = evaluate_probe(model, loader, device)
         low, high = bootstrap_accuracy_interval(
-            result["y_true"], result["y_pred"], n_resamples=2000, seed=args.seed
+            result["y_true"], result["y_pred"], groups=result["subject_groups"],
+            n_resamples=2000, seed=args.seed
         )
         rows.append({
             "model": model.model_name, "variant": "full", "protocol": protocol,
