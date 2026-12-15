@@ -3,57 +3,84 @@ from __future__ import annotations
 import numpy as np
 from sklearn.metrics import f1_score
 
-def cluster_bootstrap_paired_macro_f1(
-    y_true, pred_a, pred_b, groups, labels=(0, 1, 2, 3),
-    n_resamples: int = 2000, confidence: float = 0.95, seed: int = 0,
-) -> dict:
-    """Paired bootstrap by independent patient groups, not by individual beats."""
+def _validate_cluster_inputs(y_true, predictions, groups):
     y_true = np.asarray(y_true)
-    pred_a, pred_b = np.asarray(pred_a), np.asarray(pred_b)
+    predictions = np.asarray(predictions)
     groups = np.asarray(groups, dtype=str)
-    if not (y_true.shape == pred_a.shape == pred_b.shape == groups.shape):
-        raise ValueError("Targets, predictions, and group IDs must have identical shapes")
+    if y_true.shape != predictions.shape or y_true.ndim != 1:
+        raise ValueError("Targets and predictions must be equal one-dimensional arrays")
+    if groups.shape != y_true.shape:
+        raise ValueError("Group IDs must have one entry per observation")
     unique_groups = np.unique(groups)
     if unique_groups.size < 2:
         raise ValueError("At least two independent patient groups are required")
     indices = {group: np.flatnonzero(groups == group) for group in unique_groups}
-    rng = np.random.default_rng(seed)
-    diffs = np.empty(n_resamples, dtype=np.float64)
-    point_a = f1_score(y_true, pred_a, labels=list(labels), average="macro", zero_division=0)
-    point_b = f1_score(y_true, pred_b, labels=list(labels), average="macro", zero_division=0)
-    for iteration in range(n_resamples):
-        sampled = rng.choice(unique_groups, size=len(unique_groups), replace=True)
-        selected = np.concatenate([indices[group] for group in sampled])
-        score_a = f1_score(
-            y_true[selected], pred_a[selected], labels=list(labels),
-            average="macro", zero_division=0
-        )
-        score_b = f1_score(
-            y_true[selected], pred_b[selected], labels=list(labels),
-            average="macro", zero_division=0
-        )
-        diffs[iteration] = score_a - score_b
-    alpha = 1.0 - confidence
-    low, high = np.quantile(diffs, [alpha / 2.0, 1.0 - alpha / 2.0])
-    return {
-        "estimate_a": float(point_a), "estimate_b": float(point_b),
-        "difference": float(point_a - point_b), "ci_low": float(low),
-        "ci_high": float(high), "n_groups": int(unique_groups.size),
-        "n_resamples": int(n_resamples), "confidence": confidence,
-    }
+    return y_true, predictions, groups, unique_groups, indices
 
 def bootstrap_metric_by_group(
     y_true, predictions, groups, labels=(0, 1, 2, 3),
     n_resamples: int = 2000, confidence: float = 0.95, seed: int = 0,
 ) -> dict:
-    """Bootstrap a single macro-F1 metric over patient clusters."""
-    zeros = np.asarray(predictions)
-    paired = cluster_bootstrap_paired_macro_f1(
-        y_true, zeros, zeros, groups, labels, n_resamples, confidence, seed
+    """Bootstrap one metric by resampling patient clusters as intact groups."""
+    y_true, predictions, _groups, unique_groups, indices = _validate_cluster_inputs(
+        y_true, predictions, groups
     )
+    if n_resamples < 1 or not 0.0 < confidence < 1.0:
+        raise ValueError("Require positive resamples and confidence strictly between 0 and 1")
+    point = f1_score(y_true, predictions, labels=list(labels), average="macro", zero_division=0)
+    rng = np.random.default_rng(seed)
+    scores = np.empty(n_resamples, dtype=np.float64)
+    for iteration in range(n_resamples):
+        sampled = rng.choice(unique_groups, size=len(unique_groups), replace=True)
+        selected = np.concatenate([indices[group] for group in sampled])
+        scores[iteration] = f1_score(
+            y_true[selected], predictions[selected], labels=list(labels),
+            average="macro", zero_division=0,
+        )
+    alpha = 1.0 - confidence
+    low, high = np.quantile(scores, [alpha / 2.0, 1.0 - alpha / 2.0])
     return {
-        "estimate": paired["estimate_a"], "ci_low": paired["ci_low"],
-        "ci_high": paired["ci_high"], "n_groups": paired["n_groups"],
+        "estimate": float(point), "ci_low": float(low), "ci_high": float(high),
+        "n_groups": int(unique_groups.size), "n_resamples": int(n_resamples),
+        "confidence": confidence,
+    }
+
+def cluster_bootstrap_paired_macro_f1(
+    y_true, pred_a, pred_b, groups, labels=(0, 1, 2, 3),
+    n_resamples: int = 2000, confidence: float = 0.95, seed: int = 0,
+) -> dict:
+    """Paired bootstrap by independent patient groups, not individual beats."""
+    y_true, pred_a, _groups, unique_groups, indices = _validate_cluster_inputs(
+        y_true, pred_a, groups
+    )
+    pred_b = np.asarray(pred_b)
+    if pred_b.shape != y_true.shape:
+        raise ValueError("Both prediction arrays must match y_true")
+    if n_resamples < 1 or not 0.0 < confidence < 1.0:
+        raise ValueError("Require positive resamples and confidence strictly between 0 and 1")
+    point_a = f1_score(y_true, pred_a, labels=list(labels), average="macro", zero_division=0)
+    point_b = f1_score(y_true, pred_b, labels=list(labels), average="macro", zero_division=0)
+    rng = np.random.default_rng(seed)
+    differences = np.empty(n_resamples, dtype=np.float64)
+    for iteration in range(n_resamples):
+        sampled = rng.choice(unique_groups, size=len(unique_groups), replace=True)
+        selected = np.concatenate([indices[group] for group in sampled])
+        score_a = f1_score(
+            y_true[selected], pred_a[selected], labels=list(labels),
+            average="macro", zero_division=0,
+        )
+        score_b = f1_score(
+            y_true[selected], pred_b[selected], labels=list(labels),
+            average="macro", zero_division=0,
+        )
+        differences[iteration] = score_a - score_b
+    alpha = 1.0 - confidence
+    low, high = np.quantile(differences, [alpha / 2.0, 1.0 - alpha / 2.0])
+    return {
+        "estimate_a": float(point_a), "estimate_b": float(point_b),
+        "difference": float(point_a - point_b), "ci_low": float(low), "ci_high": float(high),
+        "n_groups": int(unique_groups.size), "n_resamples": int(n_resamples),
+        "confidence": confidence,
     }
 
 def fit_loglog_slope(lengths, measurements) -> dict:
@@ -70,7 +97,6 @@ def fit_loglog_slope(lengths, measurements) -> dict:
     ss_total = np.sum((np.log(y) - np.mean(np.log(y))) ** 2)
     r_squared = 1.0 - float(np.sum(residual**2) / ss_total) if ss_total > 0 else float("nan")
     return {
-        "slope": float(slope), "intercept": float(intercept),
-        "r_squared": r_squared, "n_points": int(x.size),
-        "fit_min": float(x.min()), "fit_max": float(x.max()),
+        "slope": float(slope), "intercept": float(intercept), "r_squared": r_squared,
+        "n_points": int(x.size), "fit_min": float(x.min()), "fit_max": float(x.max()),
     }
