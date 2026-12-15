@@ -1,14 +1,16 @@
 """Train and evaluate a mixed-distance synthetic exact-recall probe."""
 from __future__ import annotations
 import argparse
-import csv
 from pathlib import Path
 import torch
 from torch.utils.data import ConcatDataset, DataLoader
 from ecgstudy.data.probe import RecallProbeDataset
 from ecgstudy.models.factory import build_model
 from ecgstudy.probe import evaluate_probe, bootstrap_accuracy_interval
-from ecgstudy.utils import get_git_commit, load_yaml, set_seed
+from ecgstudy.utils import (
+    PROBE_COLUMNS, append_csv_row, get_git_commit, init_result_ledgers,
+    load_yaml, set_seed,
+)
 
 def main():
     parser = argparse.ArgumentParser()
@@ -118,15 +120,11 @@ def main():
             "attn_impl": getattr(model, "attn_impl", "not_applicable"),
             "git_commit": get_git_commit(),
         })
-    result_path = Path(config["paths"]["results"]) / "probe.csv"
-    result_path.parent.mkdir(parents=True, exist_ok=True)
-    columns = ["model","variant","protocol","d_beats","seed","n_test","accuracy","ci_low","ci_high","trained_max_d","distance_seen_in_train","attn_impl","git_commit"]
-    exists = result_path.exists() and result_path.stat().st_size > 0
-    with result_path.open("a", newline="", encoding="utf-8") as handle:
-        writer = csv.DictWriter(handle, fieldnames=columns)
-        if not exists:
-            writer.writeheader()
-        writer.writerows(rows)
+    results_root = Path(config["paths"]["results"])
+    init_result_ledgers(results_root)
+    result_path = results_root / "probe.csv"
+    for row in rows:
+        append_csv_row(result_path, row, PROBE_COLUMNS)
     print(rows)
 
 if __name__ == "__main__":
