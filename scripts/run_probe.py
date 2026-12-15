@@ -62,7 +62,7 @@ def main():
     model_config["model"]["hybrid"]["implementation"] = args.implementation
     set_seed(args.seed)
     model = build_model(args.model, model_config, num_classes=2, readout_mode="query")
-    if args.model in {"mamba", "hybrid"} and max(args.test_distances) > 8 and model.mamba_impl != "kernel":
+    if args.model in {"mamba", "hybrid"} and max(args.test_distances) > 8 and model.mamba_impl == "fallback":
         raise RuntimeError(
             "The long-range Mamba probe requires the official CUDA selective-scan kernel. "
             "The pure-PyTorch fallback is for unit tests and small synthetic checks only."
