@@ -7,7 +7,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from ecgstudy.stats import cluster_bootstrap_paired_macro_f1
+from ecgstudy.stats import cluster_bootstrap_paired_macro_f1, fit_loglog_slope
 from ecgstudy.utils import get_git_commit, utc_timestamp
 
 
@@ -92,6 +92,43 @@ def main():
         f"Saved {len(frame)} paired patient-cluster bootstrap comparisons. "
         "Intervals are per-seed and unadjusted for multiple pairwise tests."
     )
+
+    efficiency_path = root / "efficiency.csv"
+    if efficiency_path.is_file():
+        efficiency = pd.read_csv(efficiency_path)
+        if "status" in efficiency.columns:
+            efficiency = efficiency.loc[efficiency["status"] == "completed"]
+        efficiency = efficiency.loc[efficiency["mode"] == "synthetic"]
+        fits = []
+        grouping = ["model", "attn_backend", "mamba_impl", "gpu", "batch"]
+        for keys, group in efficiency.groupby(grouping, dropna=False):
+            group = group.sort_values("tokens")
+            for measurement in ("latency_ms_median", "peak_mem_mb"):
+                valid = group.loc[
+                    np.isfinite(pd.to_numeric(group[measurement], errors="coerce"))
+                    & (pd.to_numeric(group[measurement], errors="coerce") > 0)
+                ].tail(3)
+                if len(valid) < 3:
+                    continue
+                fit = fit_loglog_slope(valid["tokens"], valid[measurement])
+                fits.append({
+                    **dict(zip(grouping, keys)),
+                    "measurement": measurement,
+                    **fit,
+                    "timestamp": utc_timestamp(),
+                    "git_commit": get_git_commit(),
+                })
+        if fits:
+            fit_frame = pd.DataFrame(fits)
+            fit_frame.to_csv(output / "scaling_law_fits.csv", index=False)
+            (output / "scaling_law_fits.md").write_text(
+                fit_frame.to_markdown(index=False), encoding="utf-8"
+            )
+            print(f"Saved {len(fit_frame)} log-log scaling fits using up to the three largest completed points.")
+        else:
+            print("No three-point completed efficiency series was available for scaling fits.")
+    else:
+        print("No efficiency.csv found. Scaling-law fits were not generated.")
 
 
 if __name__ == "__main__":
