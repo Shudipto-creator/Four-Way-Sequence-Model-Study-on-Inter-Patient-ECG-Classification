@@ -45,6 +45,7 @@ for WINDOW in "\${WINDOWS[@]}"; do
   done
 done
 
+if [[ "$TIER" != "C" ]]; then
 for RATE in "\${PTB_RATES[@]}"; do
   for MODEL in bilstm transformer mamba hybrid; do
     for SEED in "\${SEEDS[@]}"; do
@@ -58,8 +59,10 @@ for RATE in "\${PTB_RATES[@]}"; do
   done
 done
 
+fi
+
 python scripts/profile_efficiency.py --config "$CONFIG" --mode real --windows 0.8 3 6 12 --batches 1 32
-python scripts/profile_efficiency.py --config "$CONFIG" --mode synthetic
+python scripts/profile_efficiency.py --config "$CONFIG" --mode synthetic --models bilstm transformer_naive transformer mamba hybrid
 for MODEL in mamba transformer hybrid bilstm; do
   python scripts/run_probe.py --config "$CONFIG" --model "$MODEL" --distances "\${PROBE_DISTANCES[@]}"
 done
