@@ -16,7 +16,8 @@ def main():
     parser.add_argument("--model", choices=["bilstm", "transformer", "mamba", "hybrid"], required=True)
     parser.add_argument("--epochs", type=int, default=10)
     parser.add_argument("--examples-per-key", type=int, default=64)
-    parser.add_argument("--distances", nargs="+", type=int, default=[2, 8, 32, 128, 512])
+    parser.add_argument("--train-distances", nargs="+", type=int, default=[2, 8, 32, 128, 512])
+    parser.add_argument("--test-distances", nargs="+", type=int, default=[2, 8, 32, 128, 512, 1024])
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--implementation", choices=["auto", "kernel", "fallback"], default="auto")
     args = parser.parse_args()
@@ -24,11 +25,28 @@ def main():
     protocol = config.get("protocol", "strict_subject")
     index = Path(config["paths"]["processed_data"]) / f"mitbih_index_{protocol}.csv"
     signals = Path(config["paths"]["processed_data"]) / "signals"
+    if not args.train_distances or not args.test_distances:
+        raise ValueError("Both train and test distance lists must be non-empty")
+    if any(distance < 1 for distance in args.train_distances + args.test_distances):
+        raise ValueError("Probe distances must be positive numbers of beats")
     datasets = {
-        split: {
-            d: RecallProbeDataset(index, signals, split, d, args.examples_per_key, args.seed + d)
-            for d in args.distances
-        } for split in ("train", "validation", "test")
+        "train": {
+            distance: RecallProbeDataset(
+                index, signals, "train", distance, args.examples_per_key, args.seed + distance
+            ) for distance in args.train_distances
+        },
+        "validation": {
+            distance: RecallProbeDataset(
+                index, signals, "validation", distance, args.examples_per_key,
+                args.seed + 10000 + distance
+            ) for distance in args.train_distances
+        },
+        "test": {
+            distance: RecallProbeDataset(
+                index, signals, "test", distance, args.examples_per_key,
+                args.seed + 20000 + distance
+            ) for distance in args.test_distances
+        },
     }
     train_set = ConcatDataset(list(datasets["train"].values()))
     train_loader = DataLoader(train_set, batch_size=1, shuffle=True)
@@ -38,10 +56,17 @@ def main():
     model_config["model"] = dict(config["model"])
     model_config["model"]["mamba"] = dict(config["model"]["mamba"])
     model_config["model"]["mamba"]["implementation"] = args.implementation
+    # One 288-sample heartbeat is one sequence token in this memory probe.
+    model_config["model"]["patch_size"] = 288
     model_config["model"]["hybrid"] = dict(config["model"]["hybrid"])
     model_config["model"]["hybrid"]["implementation"] = args.implementation
     set_seed(args.seed)
     model = build_model(args.model, model_config, num_classes=2, readout_mode="query")
+    if args.model in {"mamba", "hybrid"} and model.mamba_impl != "kernel":
+        raise RuntimeError(
+            "The long-range Mamba probe requires the official CUDA selective-scan kernel. "
+            "The pure-PyTorch fallback is for unit tests and small synthetic checks only."
+        )
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     model.to(device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=5e-4, weight_decay=0.01)
@@ -88,13 +113,14 @@ def main():
             "model": model.model_name, "variant": "full", "protocol": protocol,
             "d_beats": distance, "seed": args.seed, "n_test": result["n_test"],
             "accuracy": result["accuracy"], "ci_low": low, "ci_high": high,
-            "trained_max_d": max(args.distances),
+            "trained_max_d": max(args.train_distances),
+            "distance_seen_in_train": distance in args.train_distances,
             "attn_impl": getattr(model, "attn_impl", "not_applicable"),
             "git_commit": get_git_commit(),
         })
     result_path = Path(config["paths"]["results"]) / "probe.csv"
     result_path.parent.mkdir(parents=True, exist_ok=True)
-    columns = ["model","variant","protocol","d_beats","seed","n_test","accuracy","ci_low","ci_high","trained_max_d","attn_impl","git_commit"]
+    columns = ["model","variant","protocol","d_beats","seed","n_test","accuracy","ci_low","ci_high","trained_max_d","distance_seen_in_train","attn_impl","git_commit"]
     exists = result_path.exists() and result_path.stat().st_size > 0
     with result_path.open("a", newline="", encoding="utf-8") as handle:
         writer = csv.DictWriter(handle, fieldnames=columns)
