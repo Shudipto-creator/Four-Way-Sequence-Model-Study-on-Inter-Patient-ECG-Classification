@@ -5,8 +5,10 @@ from ecgstudy.stats import (
 )
 
 def test_patient_cluster_bootstrap_returns_finite_interval():
-    y = np.asarray([0, 1, 0, 1, 2, 3, 0, 2])
-    groups = np.asarray(["a", "a", "b", "b", "c", "c", "d", "d"])
+    # Every cluster contains every class, so cluster resampling cannot remove
+    # a class from a replicate. A perfect classifier must have a point and CI of 1.
+    y = np.tile(np.asarray([0, 1, 2, 3]), 4)
+    groups = np.repeat(np.asarray(["a", "b", "c", "d"]), 4)
     result = bootstrap_metric_by_group(y, y, groups, n_resamples=100, seed=3)
     assert result["n_groups"] == 4
     assert result["estimate"] == pytest.approx(1.0)
