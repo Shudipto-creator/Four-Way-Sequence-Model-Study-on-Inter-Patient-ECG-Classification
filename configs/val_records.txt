@@ -1,0 +1,7 @@
+# Fixed development-only validation records. Do not change after the first training run.
+# The list is a deterministic five-record fold from the DS1 development pool.
+114
+115
+119
+124
+203
