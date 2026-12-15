@@ -36,7 +36,8 @@ EFFICIENCY_COLUMNS = [
 PROBE_COLUMNS = [
     "model", "variant", "protocol", "d_beats", "seed", "n_test",
     "accuracy", "ci_low", "ci_high", "trained_max_d",
-    "distance_seen_in_train", "attn_impl", "git_commit",
+    "distance_seen_in_train", "train_distances", "test_distances",
+    "attn_impl", "mamba_impl", "gpu", "config_sha256", "timestamp", "git_commit",
 ]
 
 
