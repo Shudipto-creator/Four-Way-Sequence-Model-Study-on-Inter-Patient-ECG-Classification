@@ -10,7 +10,9 @@ from ecgstudy.data.labels import AAMI_CLASSES
 from ecgstudy.data.splits import load_validation_records, resolve_mitbih_splits
 from ecgstudy.models.factory import build_model
 from ecgstudy.train import Trainer, inverse_frequency_weights
-from ecgstudy.utils import get_git_commit, get_hardware_info, load_yaml, set_seed, utc_timestamp
+from ecgstudy.utils import (
+    get_git_commit, get_hardware_info, load_yaml, set_seed, utc_timestamp, sha256_file,
+)
 
 def main():
     parser = argparse.ArgumentParser()
@@ -41,15 +43,19 @@ def main():
         float(train_cfg["class_weight_clip"]),
         normal_cap=int(data["epoch_cap_n"]),
     )
+    epochs = args.epochs or int(train_cfg["max_epochs"])
     output = {
         "selected_at_utc": utc_timestamp(), "git_commit": get_git_commit(),
         "protocol": split.protocol, "validation_records": list(split.validation_records),
-        "window_seconds": 3.0, "seed": 0, "models": {}, "hardware": get_hardware_info(),
+        "config_path": str(args.config), "config_sha256": sha256_file(args.config),
+        "window_seconds": 3.0, "seed": 0, "epochs_requested": epochs,
+        "learning_rate_grid": [float(value) for value in train_cfg["learning_rate_grid"]],
+        "models": {}, "hardware": get_hardware_info(),
         "selection_rule": "highest validation macro F1 over N,S,V,F; ties prefer lower LR",
     }
-    epochs = args.epochs or int(train_cfg["max_epochs"])
     for model_name in args.models:
         best = None
+        trials = []
         for learning_rate in train_cfg["learning_rate_grid"]:
             set_seed(0)
             model = build_model(model_name, config)
@@ -83,11 +89,13 @@ def main():
                 "epochs_run": int(fit["epochs_run"]),
                 "precision_mode": fit["precision_mode"],
             }
+            trials.append(trial)
             if best is None or trial["best_validation_macro_f1"] > best["best_validation_macro_f1"]:
                 best = trial
             elif trial["best_validation_macro_f1"] == best["best_validation_macro_f1"] and trial["learning_rate"] < best["learning_rate"]:
                 best = trial
             print(model_name, trial)
+        best["trials"] = trials
         output["models"][model_name.lower().replace("-", "_")] = best
     target = Path(args.output)
     target.parent.mkdir(parents=True, exist_ok=True)
