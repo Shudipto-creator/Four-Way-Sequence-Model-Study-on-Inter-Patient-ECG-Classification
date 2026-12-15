@@ -1,139 +1,161 @@
 # Four-Way Sequence Model Study on Inter-Patient ECG Classification
 
-A reproducible research study comparing **BiLSTM, Transformer, Mamba, and a gated Mamba-attention hybrid** for ECG arrhythmia classification. The project evaluates context length, computational scaling, long-range recall, and the proposed hybrid under matched data and evaluation protocols.
+A reproducible research study comparing **BiLSTM, Transformer, Mamba, and a gated Mamba-attention hybrid** for ECG arrhythmia classification. It evaluates ECG context length, computational scaling, long-range recall, and a specific gated hybrid design under matched data and evaluation protocols.
 
-> **Research integrity status (15 December 2026):** this repository is at implementation setup. No MIT-BIH or PTB-XL training run has been executed here. There are no model scores, confidence intervals, or performance claims yet. All results must be generated from the supplied scripts and stored as machine-readable records before they appear in the report.
+> **Research integrity status (15 December 2026):** the implementation and automated test suite have been added. CI and all data-dependent gates remain pending verification. No MIT-BIH or PTB-XL training run has been completed in this environment. There are no reported model scores, confidence intervals, or performance claims. Experimental results must come from actual runs and be stored in the machine-readable result ledgers.
 
 ## Research questions
 
-1. How does the surrounding ECG context affect macro F1 for each model?
-2. How do latency and peak memory scale with sequence length?
-3. How does exact recall change with key-query distance on a synthetic, non-clinical probe?
-4. Can a gated combination of bidirectional Mamba, local attention, and global summary attention combine their useful properties?
+1. How does surrounding ECG context affect macro F1 for each model?
+2. How do inference latency and peak memory scale with sequence length?
+3. How does exact recall change with key to query distance on a synthetic, non-clinical probe?
+4. Does the gated combination of bidirectional Mamba, local attention, and global summary attention offer a useful ECG trade-off?
 
-The proposed hybrid is a specific ECG experiment, not a claim that SSM-attention hybrids are a new model family.
+The proposed hybrid is a specific ECG experiment. The project does not claim that combining state-space models and attention is a new general model family.
 
 ## Important protocol correction: subject leakage in the conventional split
 
-The conventional De Chazal DS1/DS2 record partition places record 201 in DS1 and record 202 in DS2. PhysioNet documents that those two records originate from the same subject. Therefore, the conventional partition is **record-disjoint but not strictly subject-disjoint**.
+The conventional De Chazal DS1/DS2 record partition places record 201 in DS1 and record 202 in DS2. PhysioNet identifies these two recordings as coming from the same subject. Therefore, the conventional partition is **record-disjoint but not strictly subject-disjoint**.
 
-This repository supports two explicit protocols:
+Two protocols are explicit:
 
-- `strict_subject` (primary): retain both 201 and 202 on the development side. Record 202 is moved from the conventional DS2 test pool into the DS1 development pool. The test pool therefore has 21 records. Validation is selected only from the development pool. This avoids the known shared-subject crossing.
-- `canonical_record` (sensitivity benchmark): use the published 22-record DS1 and 22-record DS2 lists unchanged. Results from this protocol must be labelled record-disjoint, not strictly subject-disjoint.
+- strict_subject (primary): retain both 201 and 202 on the development side. Record 202 moves from the conventional DS2 test pool into development. The primary test pool therefore has 21 records.
+- canonical_record (sensitivity benchmark): preserve the published 22-record DS1 and 22-record DS2 lists unchanged. Its results must be labelled record-disjoint, not strictly subject-independent.
 
-Never mix rows from these protocols in the same result table. The strict protocol is the primary basis for subject-generalization claims. The canonical protocol supports comparison with prior work.
+Never mix rows from these protocols in one result table. The strict protocol is the basis for subject-generalization claims. The canonical protocol supports comparison with prior work.
 
 ## Research safeguards
 
-- A fixed validation list is committed before any training run.
-- Patient identity and record identity are checked separately.
-- Windows are extracted from the filtered continuous recording, then centered on the annotated beat.
+- A fixed validation list is committed before training.
+- Patient identity and recording identity are checked separately.
+- Continuous records are filtered before beat windows are extracted.
 - The MLII lead is selected by signal name, not channel index.
 - Per-record normalization is explicit and documented as a limitation.
 - Test data never selects hyperparameters, thresholds, checkpoints, or early stopping.
-- The primary MIT-BIH metric is macro F1 over N, S, V, F. Q is reported separately and included only when its support is adequate under the pre-specified rule.
-- Patient-clustered bootstrap resamples test subjects, not individual beats.
-- Every result row records protocol, seed, configuration, software, device, and git revision.
-- Unrun experiments are reported as **not run**. No placeholder score is presented as a result.
+- MIT-BIH primary metric is macro F1 over N, S, V, F. Q is reported separately and enters the five-class macro only when its support meets the registered threshold.
+- Paired model comparisons resample patient groups, not individual beats.
+- Each run stores its protocol, seed, config fingerprint, parameter count, device, and code revision.
+- Unrun experiments are reported as **not run**. No placeholder score is presented as evidence.
 
 ## Repository map
 
-```
+~~~text
 configs/                 Experiment settings and fixed record lists
 docs/                    Research protocol, decisions, references, gate reports
 notebooks/               EDA and Colab entry points
-report/                  Methods-first report draft, results added from CSV only
+report/                  Methods-first report, results added from CSV only
 scripts/                 Download, preprocessing, training, profiling, reporting
 src/ecgstudy/data/       MIT-BIH and PTB-XL data handling
 src/ecgstudy/models/     Shared stem, LSTM, Transformer, Mamba, hybrid
 src/ecgstudy/            Training, metrics, statistics, profiling utilities
-tests/                   Synthetic unit and integration tests
+tests/                   Unit and synthetic integration tests
 results/                 CSVs, figures, tables, predictions (generated)
 checkpoints/              Best model checkpoints (generated, not committed)
-```
+~~~
 
-The original planning kit is retained under `DEEEP LEARNING/` as the source specification. A clean copy is placed under `docs/` and the working instructions are at `CLAUDE.md`.
+The original research instructions remain under DEEEP LEARNING. Their working copy is CLAUDE.md; project-specific records are under docs/.
 
 ## Setup
 
 Python 3.10 or newer is required.
 
-```bash
+~~~bash
 python -m venv .venv
 # Windows PowerShell:
-.venv\\Scripts\\Activate.ps1
+.venv/Scripts/Activate.ps1
 # macOS/Linux:
 # source .venv/bin/activate
 
 python -m pip install --upgrade pip
 pip install -e ".[dev]"
-```
+~~~
 
-For the optional official Mamba CUDA kernel, install a `mamba-ssm` build that matches the local PyTorch, CUDA, compiler, and GPU. The pure-PyTorch reference implementation is available for correctness and small demos, but it is not a fair substitute for the fused kernel in speed claims.
+For the optional official Mamba CUDA kernel, install a mamba-ssm build matching the local PyTorch, CUDA, compiler, and GPU. The pure PyTorch reference scan is intended for correctness checks and small runs. Its speed must not be presented as official fused-kernel performance.
 
-## Workflow
+## Verified workflow
 
-```bash
-# 1. Download open datasets (MIT-BIH and, optionally, PTB-XL)
+Run the steps in order. A failing gate is a stop condition, not a reason to skip ahead.
+
+~~~bash
+# 1. Run compile and unit tests
+python -m compileall -q src scripts tests
+pytest -q
+
+# 2. Check exact parameter matching
+python scripts/check_parameter_match.py
+
+# 3. Run the synthetic software smoke test
+python scripts/run_experiment.py --demo
+
+# 4. Download and preprocess MIT-BIH
 python scripts/download_data.py --dataset mitbih
-
-# 2. Preprocess continuous ECG records and build the index
 python scripts/preprocess.py --dataset mitbih --protocol strict_subject
 
-# 3. Run the synthetic CPU smoke test
-python scripts/run_experiment.py --demo --model all
+# 5. Inspect class support and split manifest before any training
+# Open data/processed/manifest_strict_subject.json
+# Review docs/status/G1.md
 
-# 4. Run one configured MIT-BIH condition
+# 6. Run the training-only tiny-set overfit gate
+python scripts/single_batch_overfit.py
+
+# 7. Measure a small baseline and record compute budget
+# Only after the single-batch gate passes, run one baseline for each model.
+
+# 8. Select learning rates on the fixed 3-second validation condition
+python scripts/select_learning_rates.py --config configs/base.yaml
+
+# 9. Run one MIT-BIH condition
 python scripts/run_experiment.py --config configs/base.yaml --model bilstm --window 3 --seed 0
 
-# 5. Run the planned tier (restartable)
-bash scripts/run_all.sh
+# 10. Run a full experiment tier after G4 and a documented compute estimate
+bash scripts/run_all.sh configs/base.yaml C
 
-# 6. Rebuild tables and figures from result CSVs
+# 11. Rebuild tables and figures from completed result records
+python scripts/statistical_analysis.py
 python scripts/make_tables.py
 python scripts/make_figures.py
+~~~
 
-# 7. Verify the checkout
-pytest -q
-```
+Tier A uses four context lengths and five seeds, with both PTB-XL resolutions. Tier B uses three context lengths and three seeds, with the 100 Hz PTB-XL condition. Tier C is a reduced MIT-BIH study with two context lengths and three seeds. Select the tier only after measured epoch time and memory use are entered in docs/decisions.md. Tier C is not equivalent to the complete registered study.
 
-Commands will be refined as each pipeline stage is implemented. Do not start the full experiment matrix until the split, label, window, model-equivalence, causal, overfit, and parameter-matching gates pass.
+The Colab notebook is notebooks/run_on_colab.ipynb. It starts with tests and a synthetic demo, then provides the data and training entry points.
 
 ## Expected data
 
-- MIT-BIH Arrhythmia Database: 48 half-hour recordings from 47 subjects, 360 Hz, two ECG signals. Four paced records are excluded by the specified protocol.
-- PTB-XL: 21,837 ten-second, 12-lead ECGs from 18,885 patients, with multi-label diagnostic statements. The 100 Hz and 500 Hz files are a sampling-resolution stress test, not different context durations.
+- MIT-BIH Arrhythmia Database: 48 half-hour recordings from 47 subjects, 360 Hz, two ECG signals. The protocol excludes the four paced records identified in the project specification.
+- PTB-XL: 21,837 ten-second, 12-lead ECGs from 18,885 patients, with multi-label diagnostic statements. The 100 Hz and 500 Hz recordings are a sampling-resolution comparison, not different context durations.
 
-Data are downloaded from PhysioNet at run time. Raw signals, caches, predictions, and checkpoints are not committed to this repository.
+Data are downloaded from PhysioNet at run time. Raw signals, caches, predictions, and checkpoints are not committed.
 
 ## Result provenance
 
-The following CSV files are the authoritative experiment records:
+The authoritative experiment records are:
 
-- `results/runs.csv`
-- `results/efficiency.csv`
-- `results/probe.csv`
+- results/runs.csv
+- results/efficiency.csv
+- results/probe.csv
+- results/statistics/paired_patient_bootstrap.csv
 
-A report value is allowed only when it can be traced to one of these files and to the exact configuration and checkpoint used. The report currently contains no fabricated experimental numbers.
+For each completed run, the associated checkpoint, metadata JSON, history CSV, and prediction file are stored under checkpoints/ and results/. A result can appear in the report only when it traces back to those files and its exact configuration.
 
 ## Scope and limitations
 
-This study is an offline research benchmark, not a medical device and not intended for clinical decision-making. The synthetic recall task is diagnostic only and does not establish clinical benefit. Per-record normalization uses full-record statistics and must be acknowledged. The standard benchmark split has the known 201/202 subject crossing, so the strict-subject result is reported separately. Full training requires a suitable CUDA GPU and enough compute time.
+This is an offline research benchmark, not a medical device and not intended for clinical decision-making. The synthetic recall task is diagnostic only and cannot establish clinical benefit. Per-record normalization uses full-record statistics. The pure PyTorch Mamba fallback is substantially slower than the official CUDA kernel and must be identified in every speed comparison. The experiment tier depends on measured compute resources. The conventional MIT-BIH record split has the known 201/202 subject crossing, so it is reported separately from the strict-subject protocol.
 
 ## References and data sources
 
-See [docs/references.bib](docs/references.bib) and [docs/literature_notes.md](docs/literature_notes.md). Dataset access and all model citations are documented there.
+See docs/references.bib and docs/literature_notes.md. References with unverified bibliographic details are marked as pending and should not be used in a final submission until checked.
 
 ## Current implementation status
 
 | Component | Status |
 |---|---|
-| Research specification and hypotheses | Supplied, retained |
-| Split protocol audit | Completed, strict subject protocol defined |
-| Data download and preprocessing | In progress |
-| Four model implementations | Not yet complete |
-| Training and evaluation | Not yet complete |
-| Unit and integration tests | Not yet complete |
-| Full experiments and report results | Not run |
-
+| Research specification and hypotheses | Retained and documented |
+| Split audit and protocol correction | Implemented, data validation pending |
+| MIT-BIH and PTB-XL loaders | Implemented, dataset validation pending |
+| Four model families and ablation paths | Implemented, CI verification pending |
+| Training, evaluation, profiling, and reporting scripts | Implemented, CI verification pending |
+| Unit and synthetic integration tests | Added, CI result pending |
+| Single-batch overfit and GPU gates | Scripts added, not run |
+| Full MIT-BIH and PTB-XL experiments | Not run |
+| Empirical report results | Not available yet |
