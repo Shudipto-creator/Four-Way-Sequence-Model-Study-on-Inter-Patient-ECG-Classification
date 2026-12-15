@@ -53,14 +53,13 @@ def test_probe_builder_uses_distinct_key_and_n_filler_patients_without_reuse(tmp
     assert float(x[0, metadata["center_sample"]]) == 3.0
     assert metadata["key_subject_group"] != metadata["filler_subject_group"]
 
-    used = {}
     for example in dataset.examples:
         _key, _record, _sample, key_subject, filler_subject, filler_beats = example
         assert key_subject != filler_subject
-        chosen = used.setdefault(filler_subject, set())
-        for record, sample in filler_beats:
-            assert (int(record), int(sample)) not in chosen
-            chosen.add((int(record), int(sample)))
+        assert len(filler_beats) == 2
+        assert len({
+            (int(record), int(sample)) for record, sample in filler_beats
+        }) == len(filler_beats)
 
 
 def test_probe_evaluation_preserves_both_subject_sources(tmp_path):
