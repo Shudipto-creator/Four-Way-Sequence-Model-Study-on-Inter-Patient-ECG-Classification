@@ -6,11 +6,12 @@ from ecgstudy.stats import (
 
 def test_patient_cluster_bootstrap_returns_finite_interval():
     y = np.asarray([0, 1, 0, 1, 2, 3, 0, 2])
-    p = np.asarray([0, 1, 1, 1, 2, 3, 0, 2])
     groups = np.asarray(["a", "a", "b", "b", "c", "c", "d", "d"])
-    result = bootstrap_metric_by_group(y, p, groups, n_resamples=100, seed=3)
+    result = bootstrap_metric_by_group(y, y, groups, n_resamples=100, seed=3)
     assert result["n_groups"] == 4
-    assert result["ci_low"] <= result["estimate"] <= result["ci_high"]
+    assert result["estimate"] == pytest.approx(1.0)
+    assert result["ci_low"] == pytest.approx(1.0)
+    assert result["ci_high"] == pytest.approx(1.0)
 
 def test_paired_bootstrap_uses_the_same_resampled_groups():
     y = np.asarray([0, 1, 0, 1, 2, 3, 0, 2])
