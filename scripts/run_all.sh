@@ -13,6 +13,27 @@ if [[ "$TIER" != "A" && "$TIER" != "B" && "$TIER" != "C" ]]; then
   exit 2
 fi
 
+if [[ ! -f "data/processed/manifest_strict_subject.json" ]]; then
+  echo "Missing strict-subject preprocessing manifest. Run scripts/preprocess.py first."
+  exit 2
+fi
+if [[ ! -f "results/gates/G4_compute_budget.json" ]]; then
+  echo "Missing G4 timing report. Run scripts/measure_baseline.py and approve a tier first."
+  exit 2
+fi
+python - "$TIER" <<'PY'
+import json
+import sys
+from pathlib import Path
+report = json.loads(Path("results/gates/G4_compute_budget.json").read_text(encoding="utf-8"))
+if report.get("status") != "approved_after_measured_budget_review":
+    raise SystemExit("G4 has not been explicitly approved.")
+if report.get("approved_tier") != sys.argv[1]:
+    raise SystemExit("Requested tier does not match the G4 approved tier.")
+PY
+
+python scripts/check_parameter_match.py
+python scripts/single_batch_overfit.py
 python scripts/select_learning_rates.py --config "$CONFIG"
 
 if [[ "$TIER" == "A" ]]; then
