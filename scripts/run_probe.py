@@ -8,8 +8,9 @@ from ecgstudy.data.probe import RecallProbeDataset
 from ecgstudy.models.factory import build_model
 from ecgstudy.probe import evaluate_probe, bootstrap_accuracy_interval
 from ecgstudy.utils import (
-    PROBE_COLUMNS, append_csv_row, get_git_commit, init_result_ledgers,
-    load_yaml, set_seed,
+    PROBE_COLUMNS, append_csv_row, get_git_commit, get_hardware_info,
+    init_result_ledgers, load_yaml, set_seed, sha256_file,
+    utc_timestamp, write_json_atomic,
 )
 
 def main():
@@ -73,7 +74,8 @@ def main():
     model.to(device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=5e-4, weight_decay=0.01)
     criterion = torch.nn.CrossEntropyLoss()
-    best_score, best_state = -1.0, None
+    best_score, best_state, best_epoch = -1.0, None, 0
+    history = []
     for epoch in range(args.epochs):
         model.train()
         for x, y, metadata in train_loader:
@@ -93,16 +95,26 @@ def main():
                 correct += int((logits.argmax(-1).cpu() == y).sum())
                 total += len(y)
         score = correct / max(total, 1)
+        history.append({"epoch": epoch + 1, "validation_accuracy": score})
         if score > best_score:
             best_score = score
-            best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+            best_epoch = epoch + 1
+            best_state = {
+                k: v.detach().cpu().clone() for k, v in model.state_dict().items()
+            }
         print(f"epoch={epoch+1} validation_accuracy={score:.4f}")
     if best_state is None:
         raise RuntimeError("Probe training did not produce a valid checkpoint")
     model.load_state_dict(best_state)
     checkpoint_path = Path(config["paths"]["checkpoints"]) / f"probe_{args.model}_seed{args.seed}.pt"
     checkpoint_path.parent.mkdir(parents=True, exist_ok=True)
-    torch.save({"model_state_dict": best_state, "best_val_accuracy": best_score}, checkpoint_path)
+    torch.save({
+        "model_state_dict": best_state,
+        "best_val_accuracy": best_score,
+        "best_epoch": best_epoch,
+        "train_distances": list(args.train_distances),
+        "seed": args.seed,
+    }, checkpoint_path)
     rows = []
     for distance, dataset in datasets["test"].items():
         loader = DataLoader(dataset, batch_size=1, shuffle=False)
@@ -117,11 +129,38 @@ def main():
             "accuracy": result["accuracy"], "ci_low": low, "ci_high": high,
             "trained_max_d": max(args.train_distances),
             "distance_seen_in_train": distance in args.train_distances,
+            "train_distances": ",".join(str(value) for value in args.train_distances),
+            "test_distances": ",".join(str(value) for value in args.test_distances),
             "attn_impl": getattr(model, "attn_impl", "not_applicable"),
+            "mamba_impl": getattr(model, "mamba_impl", "not_applicable"),
+            "gpu": get_hardware_info()["gpu"],
+            "config_sha256": sha256_file(args.config),
+            "timestamp": utc_timestamp(),
             "git_commit": get_git_commit(),
         })
     results_root = Path(config["paths"]["results"])
     init_result_ledgers(results_root)
+    run_id = f"probe_{args.model}_seed{args.seed}_{protocol}"
+    metadata_path = results_root / "metadata" / f"{run_id}.json"
+    write_json_atomic(metadata_path, {
+        "run_id": run_id,
+        "config_sha256": sha256_file(args.config),
+        "config": config,
+        "git_commit": get_git_commit(),
+        "timestamp": utc_timestamp(),
+        "protocol": protocol,
+        "train_distances": list(args.train_distances),
+        "test_distances": list(args.test_distances),
+        "examples_per_key": args.examples_per_key,
+        "seed": args.seed,
+        "best_epoch": best_epoch,
+        "best_validation_accuracy": best_score,
+        "checkpoint": str(checkpoint_path),
+        "history": history,
+        "hardware": get_hardware_info(),
+        "mamba_impl": getattr(model, "mamba_impl", "not_applicable"),
+        "attention_impl": getattr(model, "attn_impl", "not_applicable"),
+    })
     result_path = results_root / "probe.csv"
     for row in rows:
         append_csv_row(result_path, row, PROBE_COLUMNS)
