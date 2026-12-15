@@ -107,6 +107,7 @@ class PTBXLTrainer:
             self.model.train()
             self.optimizer.zero_grad(set_to_none=True)
             loss_numerator, loss_denominator = 0.0, 0
+            epoch_samples = 0
             batches = len(train_loader)
             iterator = iter(train_loader)
             for group_start in range(0, batches, self.accumulation_steps):
@@ -123,6 +124,7 @@ class PTBXLTrainer:
                         scaled_loss = loss_sum / group_elements
                     self.scaler.scale(scaled_loss).backward()
                     loss_numerator += float(loss_sum.item())
+                    epoch_samples += int(x.shape[0])
                 self.scaler.unscale_(self.optimizer)
                 torch.nn.utils.clip_grad_norm_(
                     self.model.parameters(), self.gradient_clip
@@ -140,6 +142,7 @@ class PTBXLTrainer:
             validation_f1 = float(val_metrics["macro_f1"])
             epoch_time = time.perf_counter() - epoch_start
             epoch_times.append(epoch_time)
+            samples_per_epoch.append(epoch_samples)
             history.append({
                 "epoch": epoch + 1,
                 "train_loss": loss_numerator / max(loss_denominator, 1),
@@ -148,6 +151,8 @@ class PTBXLTrainer:
                 "val_macro_f1": validation_f1,
                 "learning_rate": self.optimizer.param_groups[0]["lr"],
                 "epoch_time_s": epoch_time,
+                "train_samples": epoch_samples,
+                "train_throughput_sps": epoch_samples / max(epoch_time, 1e-12),
             })
 
             if np.isfinite(validation_auroc) and validation_auroc > best_auroc:
@@ -189,6 +194,15 @@ class PTBXLTrainer:
             "train_time_s": time.perf_counter() - start,
             "mean_epoch_time_s": (
                 float(np.mean(epoch_times)) if epoch_times else float("nan")
+            ),
+            "mean_samples_per_epoch": (
+                float(np.mean(samples_per_epoch)) if samples_per_epoch else 0.0
+            ),
+            "mean_train_throughput_sps": (
+                float(np.mean([
+                    samples / max(duration, 1e-12)
+                    for samples, duration in zip(samples_per_epoch, epoch_times)
+                ])) if epoch_times else 0.0
             ),
             "precision_mode": self.precision_mode,
         }
