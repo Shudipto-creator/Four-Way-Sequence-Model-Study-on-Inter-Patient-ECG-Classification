@@ -430,64 +430,93 @@ def plot_ptbxl_resolution(runs: pd.DataFrame, output: Path):
 
 def plot_efficiency(efficiency: pd.DataFrame, output: Path):
     subset = efficiency.loc[efficiency["mode"] == "synthetic"].copy()
-    if "status" in subset.columns:
-        subset = subset.loc[subset["status"] == "completed"]
-    valid_oom = ~subset["oom"].astype(str).str.lower().isin(["true", "1"])
-    subset = subset.loc[valid_oom].dropna(
-        subset=["latency_ms_median", "peak_mem_mb"]
-    )
     if subset.empty:
-        print("F10 not generated: no complete synthetic efficiency rows.")
+        print("F10 not generated: no synthetic efficiency rows.")
         return
-    fig, axes = plt.subplots(1, 2, figsize=(11, 4.5))
-    group_columns = ["model", "attn_backend", "mamba_impl"]
-    for keys, group in subset.groupby(group_columns, dropna=False):
-        group = group.sort_values("tokens")
-        label = " / ".join(str(value) for value in keys if pd.notna(value))
-        axes[0].plot(group["tokens"], group["latency_ms_median"], marker="o", label=label)
-        if group["peak_mem_mb"].notna().any():
-            axes[1].plot(group["tokens"], group["peak_mem_mb"], marker="s", label=label)
-    axes[0].set(
-        xscale="log", yscale="log",
-        xlabel="Sequence length (tokens)", ylabel="Median latency (ms)",
-    )
-    axes[1].set(
-        xscale="log", yscale="log",
-        xlabel="Sequence length (tokens)", ylabel="Peak allocated memory (MB)",
-    )
-    for ax in axes:
-        ax.grid(True, which="both", alpha=0.25)
-        ax.legend(fontsize=7)
-    fig.suptitle("Synthetic sequence scaling, backend and device are part of each result")
-    save_figure(fig, output, "F10_synthetic_scaling")
+    if "status" in subset.columns:
+        completed = subset.loc[subset["status"] == "completed"].copy()
+    else:
+        completed = subset.copy()
+    oom_rows = subset.loc[
+        subset["oom"].astype(str).str.lower().isin(["true", "1"])
+        | subset.get("status", pd.Series("", index=subset.index)).astype(str).eq("oom")
+    ].copy()
 
+    fig, axes = plt.subplots(1, 2, figsize=(11, 4.5), constrained_layout=True)
+    group_columns = ["model", "attn_backend", "mamba_impl", "gpu", "batch"]
+    measurements = [
+        ("latency_ms_median", "Median latency (ms)"),
+        ("peak_mem_mb", "Peak allocated memory (MB)"),
+    ]
+    for keys, group in completed.groupby(group_columns, dropna=False):
+        label = " / ".join(str(value) for value in keys if pd.notna(value))
+        for ax, (field, ylabel) in zip(axes, measurements):
+            if field not in group:
+                continue
+            values = pd.to_numeric(group[field], errors="coerce")
+            valid = group.loc[np.isfinite(values) & (values > 0)].copy()
+            if valid.empty:
+                continue
+            valid[field] = pd.to_numeric(valid[field], errors="coerce")
+            by_length = valid.groupby("tokens", as_index=False)[field].median().sort_values("tokens")
+            ax.plot(by_length["tokens"], by_length[field], marker="o", label=label)
+
+    for ax, (field, ylabel) in zip(axes, measurements):
+        oom = oom_rows.dropna(subset=["tokens"])
+        if not oom.empty:
+            lower, upper = ax.get_ylim()
+            marker_y = upper * 1.12 if upper > 0 else 1.0
+            ax.scatter(
+                oom["tokens"], np.full(len(oom), marker_y),
+                marker="X", s=45, label="OOM (vertical position is display only)",
+            )
+            ax.set_ylim(lower, marker_y * 1.15)
+        ax.set(
+            xscale="log", yscale="log",
+            xlabel="Sequence length (tokens)", ylabel=ylabel,
+        )
+        ax.grid(True, which="both", alpha=0.25)
+        handles, labels = ax.get_legend_handles_labels()
+        if handles:
+            ax.legend(fontsize=6)
+    fig.suptitle(
+        "Synthetic sequence scaling. OOM markers show the sequence length only; "
+        "their vertical position is not a measured value."
+    )
+    save_figure(fig, output, "F10_synthetic_scaling")
 
 def plot_probe(probe: pd.DataFrame, output: Path):
     if probe.empty:
-        print("F11 not generated: probe.csv has no measured rows.")
+        print("F11 not generated: no seed averaged probe intervals.")
         return
-    grouped = probe.groupby(["model", "variant", "d_beats"])["accuracy"].agg(
-        ["mean", "std"]
-    ).reset_index()
+    required = {"model", "variant", "d_beats", "estimate", "ci_low", "ci_high"}
+    if not required.issubset(probe.columns):
+        print("F11 not generated: probe interval file lacks required fields.")
+        return
     fig, ax = plt.subplots(figsize=(7.2, 4.6))
     markers = ["o", "s", "^", "D", "v", "P", "X"]
     for marker, ((model, variant), group) in zip(
-        markers, grouped.groupby(["model", "variant"])
+        markers, probe.groupby(["model", "variant"])
     ):
         group = group.sort_values("d_beats")
+        estimate = group["estimate"].to_numpy(dtype=float)
+        errors = np.vstack([
+            np.maximum(0.0, estimate - group["ci_low"].to_numpy(dtype=float)),
+            np.maximum(0.0, group["ci_high"].to_numpy(dtype=float) - estimate),
+        ])
         ax.errorbar(
-            group["d_beats"], group["mean"], yerr=group["std"].fillna(0),
+            group["d_beats"], estimate, yerr=errors,
             marker=marker, linestyle="-", capsize=3, label=f"{model}, {variant}",
         )
     ax.axhline(0.5, linestyle=":", label="Chance (50%)")
     ax.set(
         xscale="log", xlabel="KEY to QUERY distance (beats)",
-        ylabel="Probe accuracy", title="Synthetic exact-recall probe (not a clinical result)",
+        ylabel="Probe accuracy",
+        title="Synthetic exact-recall probe, two-way patient confidence intervals",
     )
     ax.grid(True, which="major", alpha=0.25)
     ax.legend(fontsize=8)
     save_figure(fig, output, "F11_recall_probe")
-
 
 def main():
     parser = argparse.ArgumentParser()
@@ -529,11 +558,11 @@ def main():
     else:
         print("efficiency.csv is missing.")
 
-    probe_path = root / "probe.csv"
-    if probe_path.exists():
-        plot_probe(pd.read_csv(probe_path), output)
+    probe_ci_path = root / "statistics" / "probe_accuracy_seed_averaged.csv"
+    if probe_ci_path.exists():
+        plot_probe(pd.read_csv(probe_ci_path), output)
     else:
-        print("probe.csv is missing.")
+        print("F11 not generated: seed averaged probe confidence intervals are missing.")
 
 
 if __name__ == "__main__":
