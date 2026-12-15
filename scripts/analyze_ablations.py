@@ -51,14 +51,17 @@ def main():
     for (protocol, window, seed), group in runs.groupby(
         ["protocol", "window_s", "seed"], dropna=False
     ):
-        full_rows = group.loc[group["variant"] == "full"]
+        hybrid_rows = group.loc[
+            group["run_id"].astype(str).str.contains("_hybrid_", case=False, regex=False)
+        ]
+        full_rows = hybrid_rows.loc[hybrid_rows["variant"] == "full"]
         if len(full_rows) != 1:
             continue
         full_row = full_rows.iloc[0]
         full = load_predictions(root / "preds" / f"{full_row['run_id']}.npz")
 
         for variant in ABLATIONS:
-            variant_rows = group.loc[group["variant"] == variant]
+            variant_rows = hybrid_rows.loc[hybrid_rows["variant"] == variant]
             if len(variant_rows) != 1:
                 continue
             ablation_row = variant_rows.iloc[0]
