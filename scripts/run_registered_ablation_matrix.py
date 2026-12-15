@@ -40,25 +40,24 @@ def main():
     completed = read_completed(ledger)
 
     experiments = []
-    # P1: remove class weighting and isolate the center readout.
-    for model in MODELS:
-        experiments.append((
-            model, "unweighted",
-            {"training": {"class_weighting": "none"}},
-        ))
-        experiments.append((
-            model, "center_only",
-            {"model": {"readout": "center"}},
-        ))
+    # P1: remove class weighting and isolate the center readout in tiers A and B.
+    if args.tier in {"A", "B"}:
+        for model in MODELS:
+            experiments.append((
+                model, "unweighted",
+                {"training": {"class_weighting": "none"}},
+            ))
+            experiments.append((
+                model, "center_only",
+                {"model": {"readout": "center"}},
+            ))
 
-    # P3: test causal state-space processing against the registered bidirectional model.
-    experiments.extend([
-        ("mamba", "causal", {"model": {"mamba": {"bidirectional": False}}}),
-        ("hybrid", "causal_mamba", {"model": {"hybrid": {"bidirectional_mamba": False}}}),
-    ])
-
-    # P4: vary depth while holding the input pipeline and training protocol fixed.
+    # P3 and P4 are reserved for tier A.
     if args.tier == "A":
+        experiments.extend([
+            ("mamba", "causal", {"model": {"mamba": {"bidirectional": False}}}),
+            ("hybrid", "causal_mamba", {"model": {"hybrid": {"bidirectional_mamba": False}}}),
+        ])
         for model in MODELS:
             section = {"bilstm": "lstm", "transformer": "transformer",
                        "mamba": "mamba", "hybrid": "hybrid"}[model]
