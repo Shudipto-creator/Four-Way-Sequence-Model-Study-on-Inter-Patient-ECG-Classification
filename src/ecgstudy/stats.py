@@ -297,6 +297,109 @@ def cluster_bootstrap_seed_averaged_paired_accuracy(
     }
 
 
+
+def cluster_bootstrap_seed_averaged_paired_accuracy_multiway(
+    y_true,
+    predictions_a: dict,
+    predictions_b: dict,
+    key_groups,
+    filler_groups,
+    n_resamples: int = 2000,
+    confidence: float = 0.95,
+    seed: int = 0,
+) -> dict:
+    """Paired multiway patient bootstrap of accuracy averaged over matched seeds."""
+    y_true = np.asarray(y_true, dtype=np.int64)
+    key_groups = np.asarray(key_groups, dtype=str)
+    filler_groups = np.asarray(filler_groups, dtype=str)
+    if (
+        y_true.ndim != 1
+        or key_groups.shape != y_true.shape
+        or filler_groups.shape != y_true.shape
+    ):
+        raise ValueError("Targets and both patient group arrays must align")
+    if set(predictions_a) != set(predictions_b) or not predictions_a:
+        raise ValueError("Both models must have predictions for the same non-empty seed set")
+    if np.any(key_groups == filler_groups):
+        raise ValueError("KEY and filler subjects must be distinct for every probe sequence")
+    key_values, key_inverse = np.unique(key_groups, return_inverse=True)
+    filler_values, filler_inverse = np.unique(filler_groups, return_inverse=True)
+    if key_values.size < 2 or filler_values.size < 2:
+        raise ValueError("At least two KEY and two filler donor patients are required")
+    seeds = sorted(predictions_a)
+    pred_a, pred_b = {}, {}
+    for run_seed in seeds:
+        pred_a[run_seed] = np.asarray(predictions_a[run_seed], dtype=np.int64)
+        pred_b[run_seed] = np.asarray(predictions_b[run_seed], dtype=np.int64)
+        if pred_a[run_seed].shape != y_true.shape or pred_b[run_seed].shape != y_true.shape:
+            raise ValueError(f"Prediction shape mismatch for seed {run_seed}")
+    if n_resamples < 1 or not 0.0 < confidence < 1.0:
+        raise ValueError("Require positive resamples and confidence strictly between 0 and 1")
+
+    point_a = float(np.mean([
+        np.mean(pred_a[run_seed] == y_true) for run_seed in seeds
+    ]))
+    point_b = float(np.mean([
+        np.mean(pred_b[run_seed] == y_true) for run_seed in seeds
+    ]))
+    rng = np.random.default_rng(seed)
+    differences = np.empty(n_resamples, dtype=np.float64)
+    correct_a = {
+        run_seed: (pred_a[run_seed] == y_true).astype(np.float64)
+        for run_seed in seeds
+    }
+    correct_b = {
+        run_seed: (pred_b[run_seed] == y_true).astype(np.float64)
+        for run_seed in seeds
+    }
+    for iteration in range(n_resamples):
+        denominator = 0.0
+        attempts = 0
+        while denominator <= 0 and attempts < 100:
+            sampled_keys = rng.choice(key_values.size, size=key_values.size, replace=True)
+            sampled_fillers = rng.choice(
+                filler_values.size, size=filler_values.size, replace=True
+            )
+            key_counts = np.bincount(sampled_keys, minlength=key_values.size)
+            filler_counts = np.bincount(
+                sampled_fillers, minlength=filler_values.size
+            )
+            weights = (
+                key_counts[key_inverse].astype(np.float64)
+                * filler_counts[filler_inverse].astype(np.float64)
+            )
+            denominator = float(weights.sum())
+            attempts += 1
+        if denominator <= 0:
+            raise RuntimeError(
+                "Two way bootstrap repeatedly sampled no observed KEY/filler pairs."
+            )
+        score_a = np.mean([
+            np.sum(weights * correct_a[run_seed]) / denominator
+            for run_seed in seeds
+        ])
+        score_b = np.mean([
+            np.sum(weights * correct_b[run_seed]) / denominator
+            for run_seed in seeds
+        ])
+        differences[iteration] = score_a - score_b
+
+    alpha = 1.0 - confidence
+    low, high = np.quantile(differences, [alpha / 2.0, 1.0 - alpha / 2.0])
+    return {
+        "estimate_a": point_a,
+        "estimate_b": point_b,
+        "difference": point_a - point_b,
+        "ci_low": float(low),
+        "ci_high": float(high),
+        "n_key_groups": int(key_values.size),
+        "n_filler_groups": int(filler_values.size),
+        "n_seeds": int(len(seeds)),
+        "n_resamples": int(n_resamples),
+        "confidence": confidence,
+    }
+
+
 def fit_loglog_slope(lengths, measurements) -> dict:
     """Fit log(y) = slope * log(x) + intercept using positive finite observations."""
     x = np.asarray(lengths, dtype=np.float64)
