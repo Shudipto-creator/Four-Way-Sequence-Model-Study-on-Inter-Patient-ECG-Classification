@@ -5,7 +5,12 @@ import argparse
 from pathlib import Path
 
 import matplotlib.pyplot as plt
+from matplotlib.patches import FancyArrowPatch, FancyBboxPatch
+import numpy as np
 import pandas as pd
+from sklearn.metrics import confusion_matrix
+
+from ecgstudy.data.windows import extract_centered_window
 
 
 def save_figure(fig, output: Path, name: str):
@@ -13,6 +18,309 @@ def save_figure(fig, output: Path, name: str):
     fig.savefig(output / f"{name}.pdf", bbox_inches="tight")
     fig.savefig(output / f"{name}.png", dpi=300, bbox_inches="tight")
     plt.close(fig)
+
+
+
+def plot_pipeline(output: Path):
+    fig, ax = plt.subplots(figsize=(12, 3.8))
+    ax.set_xlim(0, 12)
+    ax.set_ylim(0, 4)
+    ax.axis("off")
+    items = [
+        (0.3, 1.45, 1.7, 1.1, "PhysioNet ECG\nMIT-BIH + PTB-XL"),
+        (2.5, 1.45, 1.7, 1.1, "Record level\nsplit and filtering"),
+        (4.7, 1.45, 1.7, 1.1, "Shared patch stem\nand readout"),
+        (6.9, 1.45, 1.7, 1.1, "BiLSTM, Transformer\nMamba, Hybrid"),
+        (9.1, 1.45, 1.7, 1.1, "Validation selection\nand final evaluation"),
+    ]
+    for x, y, width, height, label in items:
+        patch = FancyBboxPatch(
+            (x, y), width, height, boxstyle="round,pad=0.08",
+            linewidth=1.3, facecolor="#eef4f1", edgecolor="#294d3b",
+        )
+        ax.add_patch(patch)
+        ax.text(x + width / 2, y + height / 2, label, ha="center", va="center", fontsize=9)
+    for left, right in zip(items[:-1], items[1:]):
+        ax.add_patch(FancyArrowPatch(
+            (left[0] + left[2] + 0.05, 2.0), (right[0] - 0.05, 2.0),
+            arrowstyle="->", mutation_scale=12, linewidth=1.2, color="#33483c",
+        ))
+    ax.text(5.9, 3.35, "Patient independent evaluation and reproducible experiment ledger",
+            ha="center", va="center", fontsize=11, weight="bold")
+    ax.text(5.9, 0.55, "Separate diagnostic probe and efficiency sweep, neither treated as clinical accuracy",
+            ha="center", va="center", fontsize=9)
+    save_figure(fig, output, "F1_study_pipeline")
+
+
+def plot_data_distribution(results_root: Path, output: Path):
+    index_path = Path("data/processed/mitbih_index_strict_subject.csv")
+    if not index_path.is_file():
+        print("F2 not generated: strict subject MIT-BIH index is missing.")
+        return
+    frame = pd.read_csv(index_path)
+    support = pd.crosstab(frame["split"], frame["label"]).reindex(
+        index=["train", "validation", "test"], columns=["N", "S", "V", "F", "Q"], fill_value=0
+    )
+    fig, ax = plt.subplots(figsize=(8, 4.8))
+    support.plot(kind="bar", ax=ax, logy=True, rot=0)
+    ax.set(xlabel="Patient disjoint split", ylabel="Annotated beats (log scale)",
+           title="MIT-BIH AAMI class support by split")
+    ax.legend(title="AAMI class", ncol=5, fontsize=8)
+    ax.grid(True, axis="y", which="major", alpha=0.25)
+    save_figure(fig, output, "F2_class_distribution")
+
+
+def plot_example_windows(output: Path):
+    index_path = Path("data/processed/mitbih_index_strict_subject.csv")
+    signal_dir = Path("data/processed/signals")
+    if not index_path.is_file() or not signal_dir.is_dir():
+        print("F3 not generated: processed MIT-BIH signals are missing.")
+        return
+    frame = pd.read_csv(index_path)
+    candidate = frame.loc[(frame["split"] == "train") & (frame["label"] == "N")]
+    if candidate.empty:
+        print("F3 not generated: no training N beat is indexed.")
+        return
+    row = candidate.iloc[0]
+    signal = np.load(signal_dir / f"{int(row['record']):03d}.npy", mmap_mode="r")
+    lengths = [0.8, 3.0, 6.0, 12.0]
+    fig, axes = plt.subplots(4, 1, figsize=(10, 8), constrained_layout=True)
+    for ax, duration in zip(axes, lengths):
+        length = int(round(duration * 360))
+        window = extract_centered_window(signal, int(row["sample"]), length)
+        time_s = (np.arange(length) - length // 2) / 360.0
+        ax.plot(time_s, window, linewidth=0.8)
+        ax.axvline(0.0, linestyle="--", linewidth=1.0, label="Annotated R peak")
+        ax.set(xlabel="Time relative to R peak (s)", ylabel="Normalized ECG",
+               title=f"{duration:g} second window")
+        ax.grid(True, alpha=0.2)
+    save_figure(fig, output, "F3_example_context_windows")
+
+
+def plot_architectures(output: Path):
+    fig, axes = plt.subplots(2, 2, figsize=(12, 8), constrained_layout=True)
+    architectures = [
+        ("BiLSTM", ["Shared patch stem", "Bidirectional LSTM", "Projection", "Center + global readout", "Classifier"]),
+        ("Transformer", ["Shared patch stem", "Sinusoidal positions", "4 pre norm attention blocks", "Center + global readout", "Classifier"]),
+        ("Mamba", ["Shared patch stem", "Forward Mamba", "Reverse Mamba", "Center + global readout", "Classifier"]),
+        ("Gated hybrid", ["Shared patch stem", "BiMamba path", "Local attention + pooled summaries", "Per token gate and residual norm", "Center + global readout", "Classifier"]),
+    ]
+    for ax, (title, labels) in zip(axes.flat, architectures):
+        ax.set_xlim(0, 10)
+        ax.set_ylim(0, len(labels) + 1)
+        ax.axis("off")
+        ax.set_title(title, fontsize=11, weight="bold")
+        y_positions = np.linspace(len(labels), 1, len(labels))
+        for index, (label, y) in enumerate(zip(labels, y_positions)):
+            patch = FancyBboxPatch(
+                (1.0, y - 0.32), 8.0, 0.58, boxstyle="round,pad=0.04",
+                linewidth=1.0, facecolor="#f2f5f2", edgecolor="#3b5745",
+            )
+            ax.add_patch(patch)
+            ax.text(5.0, y - 0.03, label, ha="center", va="center", fontsize=8.5)
+            if index < len(labels) - 1:
+                ax.add_patch(FancyArrowPatch(
+                    (5.0, y - 0.37), (5.0, y_positions[index + 1] + 0.31),
+                    arrowstyle="->", mutation_scale=9, linewidth=0.8,
+                ))
+    save_figure(fig, output, "F4_model_architectures")
+
+
+def plot_training_curves(runs: pd.DataFrame, results_root: Path, output: Path):
+    if runs.empty:
+        print("F5 not generated: no run ledger.")
+        return
+    subset = runs.loc[
+        (runs["dataset"] == "MIT-BIH") & (runs["variant"] == "full")
+    ].copy()
+    if subset.empty:
+        print("F5 not generated: no MIT-BIH full runs.")
+        return
+    available_windows = sorted(subset["window_s"].dropna().unique())
+    chosen_window = 3.0 if 3.0 in available_windows else available_windows[0]
+    subset = subset.loc[subset["window_s"] == chosen_window]
+    if "seed" in subset:
+        subset = subset.sort_values("seed").drop_duplicates("model")
+    fig, axes = plt.subplots(1, 2, figsize=(11, 4.4), constrained_layout=True)
+    plotted = 0
+    for _, row in subset.iterrows():
+        path = results_root / "history" / f"{row['run_id']}.csv"
+        if not path.is_file():
+            continue
+        history = pd.read_csv(path)
+        if not {"epoch", "train_loss", "val_loss"}.issubset(history.columns):
+            continue
+        axes[0].plot(history["epoch"], history["train_loss"], label=f"{row['model']} train")
+        axes[0].plot(history["epoch"], history["val_loss"], linestyle="--", label=f"{row['model']} val")
+        if "val_macro_f1" in history:
+            axes[1].plot(history["epoch"], history["val_macro_f1"], label=str(row["model"]))
+        plotted += 1
+    if not plotted:
+        print("F5 not generated: no training history files are available.")
+        plt.close(fig)
+        return
+    axes[0].set(xlabel="Epoch", ylabel="Weighted cross entropy", title="Training and validation loss")
+    axes[1].set(xlabel="Epoch", ylabel="Validation macro F1", title="Validation model selection")
+    for ax in axes:
+        ax.grid(True, alpha=0.2)
+        ax.legend(fontsize=7)
+    fig.suptitle(f"MIT-BIH training curves at {chosen_window:g} seconds")
+    save_figure(fig, output, "F5_training_curves")
+
+
+def plot_context_class_gains(runs: pd.DataFrame, output: Path):
+    required = {"dataset", "variant", "model", "window_s", "f1_S", "f1_V", "f1_F"}
+    if runs.empty or not required.issubset(runs.columns):
+        print("F7 not generated: per class MIT-BIH metrics are missing.")
+        return
+    subset = runs.loc[
+        (runs["dataset"] == "MIT-BIH") & (runs["variant"] == "full")
+        & (runs["window_s"].isin([0.8, 12.0]))
+    ].copy()
+    if subset.empty or not {0.8, 12.0}.issubset(set(subset["window_s"])):
+        print("F7 not generated: both 0.8 and 12 second runs are required.")
+        return
+    values = []
+    for model_name, group in subset.groupby("model"):
+        for label in ("S", "V", "F"):
+            column = f"f1_{label}"
+            for window in (0.8, 12.0):
+                selected = pd.to_numeric(
+                    group.loc[group["window_s"] == window, column], errors="coerce"
+                ).dropna()
+                if len(selected):
+                    values.append({
+                        "model": model_name, "class": label, "window_s": window,
+                        "mean_f1": float(selected.mean()),
+                    })
+    summary = pd.DataFrame(values)
+    wide = summary.pivot(index=["model", "class"], columns="window_s", values="mean_f1")
+    if 0.8 not in wide or 12.0 not in wide:
+        print("F7 not generated: one or more per class context values are missing.")
+        return
+    gains = (wide[12.0] - wide[0.8]).unstack("class").reindex(columns=["S", "V", "F"])
+    fig, ax = plt.subplots(figsize=(8.5, 4.8))
+    gains.plot(kind="bar", ax=ax)
+    ax.axhline(0.0, linestyle=":", linewidth=1)
+    ax.set(xlabel="Model", ylabel="Change in class F1 (12 s minus 0.8 s)",
+           title="Class specific context gain")
+    ax.legend(title="AAMI class")
+    ax.grid(True, axis="y", alpha=0.2)
+    save_figure(fig, output, "F7_class_context_gain")
+
+
+def plot_confusion_matrices(runs: pd.DataFrame, results_root: Path, output: Path):
+    if runs.empty:
+        print("F8 not generated: no run ledger.")
+        return
+    from sklearn.metrics import confusion_matrix
+    subset = runs.loc[
+        (runs["dataset"] == "MIT-BIH") & (runs["variant"] == "full")
+    ].copy()
+    if subset.empty:
+        print("F8 not generated: no full MIT-BIH runs.")
+        return
+    fig, axes = plt.subplots(2, 2, figsize=(9, 8), constrained_layout=True)
+    labels = ["N", "S", "V", "F", "Q"]
+    drawn = 0
+    for ax, (model_name, group) in zip(axes.flat, subset.groupby("model")):
+        group = group.copy()
+        group["val_macro_f1"] = pd.to_numeric(group["val_macro_f1"], errors="coerce")
+        mean_val = group.groupby("window_s")["val_macro_f1"].mean().dropna()
+        if mean_val.empty:
+            ax.axis("off")
+            continue
+        best_window = float(mean_val.idxmax())
+        selected = group.loc[group["window_s"] == best_window]
+        matrices = []
+        for _, row in selected.iterrows():
+            prediction_path = results_root / "preds" / f"{row['run_id']}.npz"
+            if not prediction_path.is_file():
+                continue
+            with np.load(prediction_path, allow_pickle=False) as archive:
+                y_true, y_pred = archive["y_true"], archive["y_pred"]
+            matrix = confusion_matrix(y_true, y_pred, labels=[0, 1, 2, 3, 4]).astype(float)
+            totals = matrix.sum(axis=1, keepdims=True)
+            matrices.append(np.divide(matrix, totals, out=np.zeros_like(matrix), where=totals > 0))
+        if not matrices:
+            ax.axis("off")
+            continue
+        image = ax.imshow(np.mean(matrices, axis=0), vmin=0, vmax=1, cmap="Greens")
+        ax.set(
+            title=f"{model_name}, {best_window:g} s",
+            xlabel="Predicted class", ylabel="True class",
+            xticks=np.arange(5), yticks=np.arange(5),
+            xticklabels=labels, yticklabels=labels,
+        )
+        for i in range(5):
+            for j in range(5):
+                ax.text(j, i, f"{np.mean(matrices, axis=0)[i, j]:.2f}",
+                        ha="center", va="center", fontsize=7)
+        drawn += 1
+    if not drawn:
+        print("F8 not generated: saved prediction arrays are missing.")
+        plt.close(fig)
+        return
+    fig.colorbar(image, ax=axes.ravel().tolist(), shrink=0.8, label="Mean row normalized recall")
+    save_figure(fig, output, "F8_confusion_matrices")
+
+
+def plot_real_efficiency(output: Path):
+    path = Path("results/efficiency.csv")
+    if not path.is_file():
+        print("F9 not generated: efficiency.csv is missing.")
+        return
+    frame = pd.read_csv(path)
+    frame = frame.loc[frame["mode"] == "real"].copy()
+    if "status" in frame:
+        frame = frame.loc[frame["status"] == "completed"]
+    if frame.empty:
+        print("F9 not generated: no completed real window measurements.")
+        return
+    frame["window_s"] = pd.to_numeric(frame["length_samples"], errors="coerce") / 360.0
+    for field in ("latency_ms_median", "peak_mem_mb"):
+        frame[field] = pd.to_numeric(frame[field], errors="coerce")
+    fig, axes = plt.subplots(1, 2, figsize=(11, 4.5), constrained_layout=True)
+    for (model, backend, batch), group in frame.groupby(
+        ["model", "attn_backend", "batch"], dropna=False
+    ):
+        group = group.sort_values("window_s")
+        label = f"{model}, {backend}, batch {batch}"
+        axes[0].plot(group["window_s"], group["latency_ms_median"], marker="o", label=label)
+        if group["peak_mem_mb"].notna().any():
+            axes[1].plot(group["window_s"], group["peak_mem_mb"], marker="s", label=label)
+    axes[0].set(xlabel="Window duration (s)", ylabel="Median inference latency (ms)",
+                title="Real ECG inference latency")
+    axes[1].set(xlabel="Window duration (s)", ylabel="Peak allocated memory (MB)",
+                title="Real ECG inference memory")
+    for ax in axes:
+        ax.grid(True, alpha=0.2)
+        ax.legend(fontsize=6)
+    save_figure(fig, output, "F9_real_efficiency")
+
+
+def plot_hybrid_ablations(runs: pd.DataFrame, output: Path):
+    required = {"dataset", "model", "variant", "window_s", "test_macro_f1_4"}
+    if runs.empty or not required.issubset(runs.columns):
+        print("F16 not generated: hybrid ablation metrics are missing.")
+        return
+    subset = runs.loc[
+        (runs["dataset"] == "MIT-BIH") &
+        (runs["model"].astype(str).str.contains("Hybrid", case=False, na=False)) &
+        (runs["window_s"] == 3.0)
+    ].copy()
+    subset["test_macro_f1_4"] = pd.to_numeric(subset["test_macro_f1_4"], errors="coerce")
+    summary = subset.groupby("variant")["test_macro_f1_4"].agg(["mean", "std", "count"]).dropna()
+    if summary.empty:
+        print("F16 not generated: no completed 3 second hybrid variants.")
+        return
+    fig, ax = plt.subplots(figsize=(9, 4.8))
+    ax.bar(summary.index, summary["mean"], yerr=summary["std"].fillna(0), capsize=3)
+    ax.set(xlabel="Hybrid variant", ylabel="MIT-BIH macro F1 (N, S, V, F)",
+           title="Hybrid ablation study at 3 seconds")
+    ax.tick_params(axis="x", rotation=25)
+    ax.grid(True, axis="y", alpha=0.2)
+    save_figure(fig, output, "F16_hybrid_ablations")
 
 
 def plot_mitbih_context(runs: pd.DataFrame, output: Path):
@@ -141,21 +449,29 @@ def main():
     root = Path(args.results)
     output = root / "figures"
     output.mkdir(parents=True, exist_ok=True)
+    plot_pipeline(output)
+    plot_architectures(output)
+    plot_data_distribution(root, output)
+    plot_example_windows(output)
+
     runs_path = root / "runs.csv"
-    if runs_path.exists():
-        runs = pd.read_csv(runs_path)
-        if not runs.empty:
-            plot_mitbih_context(runs, output)
-            if {"dataset", "sampling_rate_hz", "test_auroc"}.issubset(runs.columns):
-                plot_ptbxl_resolution(runs, output)
-        else:
-            print("No measured training runs are available.")
+    runs = pd.read_csv(runs_path) if runs_path.exists() else pd.DataFrame()
+    if not runs.empty:
+        plot_training_curves(runs, root, output)
+        plot_mitbih_context(runs, output)
+        plot_context_class_gains(runs, output)
+        plot_confusion_matrices(runs, root, output)
+        plot_hybrid_ablations(runs, output)
+        if {"dataset", "sampling_rate_hz", "test_auroc"}.issubset(runs.columns):
+            plot_ptbxl_resolution(runs, output)
     else:
-        print("No runs.csv found.")
+        print("No measured training runs are available.")
 
     efficiency_path = root / "efficiency.csv"
     if efficiency_path.exists():
-        plot_efficiency(pd.read_csv(efficiency_path), output)
+        efficiency = pd.read_csv(efficiency_path)
+        plot_efficiency(efficiency, output)
+        plot_real_efficiency(output)
     else:
         print("efficiency.csv is missing.")
 
