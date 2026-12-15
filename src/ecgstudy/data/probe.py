@@ -1,22 +1,33 @@
-"""Synthetic exact-recall probe built from real MIT-BIH beat segments.
+"""Synthetic exact-recall probe built from patient-separated real MIT-BIH beats.
 
-This benchmark is diagnostic only. It does not represent a clinical classification task.
+Each sequence has one KEY patient and one distinct N-only filler donor patient.
+Filler annotations are allocated without reuse within a distance-specific dataset.
+The probe is diagnostic only and is not a clinical task.
 """
 from __future__ import annotations
+
 from pathlib import Path
+
 import numpy as np
 import pandas as pd
 import torch
 from torch.utils.data import Dataset
-from ecgstudy.data.datasets import LABEL_TO_ID
+
 from ecgstudy.data.windows import extract_centered_window
 
+
 class RecallProbeDataset(Dataset):
-    """Build KEY + N-only filler + fixed QUERY-marker sequences for one distance."""
+    """KEY + N-only filler from a second subject + fixed QUERY marker."""
     def __init__(
-        self, index_csv: str | Path, signal_dir: str | Path, split: str,
-        distance_beats: int, examples_per_key: int = 64, seed: int = 0,
-        beat_samples: int = 288, sampling_rate: int = 360,
+        self,
+        index_csv: str | Path,
+        signal_dir: str | Path,
+        split: str,
+        distance_beats: int,
+        examples_per_key: int = 64,
+        seed: int = 0,
+        beat_samples: int = 288,
+        sampling_rate: int = 360,
     ):
         if split not in {"train", "validation", "test"}:
             raise ValueError("split must be train, validation, or test")
@@ -24,44 +35,111 @@ class RecallProbeDataset(Dataset):
             raise ValueError("distance_beats and examples_per_key must be positive")
         self.index = pd.read_csv(index_csv)
         required = {"record", "sample", "label", "split", "subject_group"}
-        if required - set(self.index.columns):
-            raise ValueError(f"Index CSV lacks fields: {sorted(required - set(self.index.columns))}")
+        missing = required - set(self.index.columns)
+        if missing:
+            raise ValueError(f"Index CSV lacks fields: {sorted(missing)}")
         self.index = self.index.loc[self.index["split"] == split].reset_index(drop=True)
+        if self.index.empty:
+            raise ValueError(f"No indexed beats exist for split {split!r}")
         self.record_to_subject = (
-            self.index[["record", "subject_group"]].drop_duplicates("record")
-            .set_index("record")["subject_group"].astype(str).to_dict()
+            self.index[["record", "subject_group"]]
+            .drop_duplicates("record")
+            .set_index("record")["subject_group"]
+            .astype(str)
+            .to_dict()
         )
         self.signal_dir = Path(signal_dir)
         self.distance = int(distance_beats)
         self.beat_samples = int(beat_samples)
         self.sampling_rate = int(sampling_rate)
+        if self.beat_samples != 288 or self.sampling_rate != 360:
+            raise ValueError(
+                "The registered probe uses 288 samples per beat at 360 Hz."
+            )
         self._signals: dict[int, np.ndarray] = {}
         rng = np.random.default_rng(seed)
-        self.key_pools = {
-            0: self.index.loc[self.index.label == "N", ["record", "sample"]].to_numpy(dtype=np.int64),
-            1: self.index.loc[self.index.label == "V", ["record", "sample"]].to_numpy(dtype=np.int64),
-        }
-        self.filler_pool = self.index.loc[
-            self.index.label == "N", ["record", "sample"]
-        ].to_numpy(dtype=np.int64)
-        for key, pool in self.key_pools.items():
-            if len(pool) == 0:
-                raise ValueError(f"Split {split!r} has no {('N','V')[key]} key prototypes")
-        if len(self.filler_pool) == 0:
+
+        self.key_pools = {}
+        for key_class, label in ((0, "N"), (1, "V")):
+            selected = self.index.loc[
+                self.index["label"] == label, ["record", "sample"]
+            ].copy()
+            if selected.empty:
+                raise ValueError(f"Split {split!r} has no {label} key prototypes")
+            selected["subject_group"] = selected["record"].map(self.record_to_subject)
+            self.key_pools[key_class] = selected[
+                ["record", "sample", "subject_group"]
+            ].to_numpy()
+
+        filler_frame = self.index.loc[
+            self.index["label"] == "N", ["record", "sample"]
+        ].copy()
+        if filler_frame.empty:
             raise ValueError(f"Split {split!r} has no N-class filler beats")
-        self.examples: list[tuple[int, int, np.ndarray]] = []
-        for key_class, pool in self.key_pools.items():
-            selected_keys = rng.choice(len(pool), size=examples_per_key, replace=len(pool) < examples_per_key)
+        filler_frame["subject_group"] = filler_frame["record"].map(
+            self.record_to_subject
+        )
+        self.filler_pools = {
+            str(group): group_frame[["record", "sample"]].to_numpy(dtype=np.int64)
+            for group, group_frame in filler_frame.groupby("subject_group")
+        }
+        if len(self.filler_pools) < 2:
+            raise ValueError(
+                "At least two independent subjects with N-class beats are required "
+                "to keep the KEY and filler patients separate."
+            )
+
+        used_by_subject = {
+            group: np.zeros(len(pool), dtype=bool)
+            for group, pool in self.filler_pools.items()
+        }
+        self.examples = []
+        for key_class, key_pool in self.key_pools.items():
+            selected_keys = rng.choice(
+                len(key_pool),
+                size=examples_per_key,
+                replace=len(key_pool) < examples_per_key,
+            )
             for key_index in selected_keys:
-                filler_indices = rng.choice(
-                    len(self.filler_pool), size=self.distance, replace=len(self.filler_pool) < self.distance
+                key_record, key_sample, key_subject = key_pool[int(key_index)]
+                eligible = [
+                    group
+                    for group, pool in self.filler_pools.items()
+                    if group != str(key_subject)
+                    and int((~used_by_subject[group]).sum()) >= self.distance
+                ]
+                if not eligible:
+                    available = {
+                        group: int((~used_by_subject[group]).sum())
+                        for group in self.filler_pools
+                    }
+                    raise ValueError(
+                        f"Insufficient unique N filler beats for distance={self.distance}. "
+                        f"Available by patient: {available}. Reduce examples_per_key or "
+                        "use a split with more development/test N beats."
+                    )
+                donor = str(rng.choice(eligible))
+                available_indices = np.flatnonzero(~used_by_subject[donor])
+                chosen = rng.choice(
+                    available_indices, size=self.distance, replace=False
                 )
-                self.examples.append((key_class, int(key_index), filler_indices.astype(np.int64)))
+                used_by_subject[donor][chosen] = True
+                filler = self.filler_pools[donor][chosen].copy()
+                self.examples.append((
+                    int(key_class),
+                    int(key_record),
+                    int(key_sample),
+                    str(key_subject),
+                    donor,
+                    filler,
+                ))
         rng.shuffle(self.examples)
+
         self.query_marker = np.zeros(self.beat_samples, dtype=np.float32)
-        # A centered biphasic pulse is deliberately distinct from the real N filler beats.
         pulse = self.beat_samples // 2
-        self.query_marker[pulse - 2:pulse + 3] = np.asarray([0.0, 1.5, 3.0, 1.5, 0.0], dtype=np.float32)
+        self.query_marker[pulse - 2:pulse + 3] = np.asarray(
+            [0.0, 1.5, 3.0, 1.5, 0.0], dtype=np.float32
+        )
 
     def __len__(self) -> int:
         return len(self.examples)
@@ -71,15 +149,24 @@ class RecallProbeDataset(Dataset):
             path = self.signal_dir / f"{record:03d}.npy"
             if not path.is_file():
                 raise FileNotFoundError(path)
-            self._signals[record] = np.load(path, mmap_mode="r", allow_pickle=False)
-        return extract_centered_window(self._signals[record], sample, self.beat_samples)
+            self._signals[record] = np.load(
+                path, mmap_mode="r", allow_pickle=False
+            )
+        return extract_centered_window(
+            self._signals[record], sample, self.beat_samples
+        )
 
     def __getitem__(self, index: int):
-        key_class, key_index, filler_indices = self.examples[int(index)]
-        key_record, key_sample = self.key_pools[key_class][key_index]
-        segments = [self._read_window(int(key_record), int(key_sample))]
-        for filler_index in filler_indices:
-            record, sample = self.filler_pool[int(filler_index)]
+        (
+            key_class,
+            key_record,
+            key_sample,
+            key_subject,
+            filler_subject,
+            filler_beats,
+        ) = self.examples[int(index)]
+        segments = [self._read_window(key_record, key_sample)]
+        for record, sample in filler_beats:
             segments.append(self._read_window(int(record), int(sample)))
         segments.append(self.query_marker.copy())
         signal = np.concatenate(segments, axis=0)
@@ -89,22 +176,31 @@ class RecallProbeDataset(Dataset):
         metadata = {
             "center_sample": query_center,
             "distance_beats": self.distance,
-            "key_record": int(key_record),
-            "key_sample": int(key_sample),
-            "key_subject_group": self.record_to_subject[int(key_record)],
+            "key_record": key_record,
+            "key_sample": key_sample,
+            "key_subject_group": key_subject,
+            "filler_subject_group": filler_subject,
         }
         return x, y, metadata
 
+
 def build_probe_datasets(
-    index_csv: str | Path, signal_dir: str | Path, distances=(2, 8, 32, 128, 512),
-    examples_per_key: int = 64, seed: int = 0,
+    index_csv: str | Path,
+    signal_dir: str | Path,
+    distances=(2, 8, 32, 128, 512),
+    examples_per_key: int = 64,
+    seed: int = 0,
 ) -> dict[str, dict[int, RecallProbeDataset]]:
-    """Create train, validation, and test datasets with disjoint patient pools."""
+    """Create patient-disjoint train, validation, and test probe datasets."""
     result = {}
     for split_index, split in enumerate(("train", "validation", "test")):
         result[split] = {
             int(distance): RecallProbeDataset(
-                index_csv, signal_dir, split, int(distance), examples_per_key,
+                index_csv,
+                signal_dir,
+                split,
+                int(distance),
+                examples_per_key,
                 seed + 1009 * split_index + int(distance),
             )
             for distance in distances
