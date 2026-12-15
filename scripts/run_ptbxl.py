@@ -9,7 +9,7 @@ from ecgstudy.data.ptbxl import PTBXLDataset
 from ecgstudy.experiment import RUN_COLUMNS
 from ecgstudy.models.factory import build_model, count_parameters
 from ecgstudy.ptbxl_train import PTBXLTrainer
-from ecgstudy.utils import append_csv_row, get_git_commit, get_hardware_info, init_result_ledgers, load_yaml, set_seed, utc_timestamp
+from ecgstudy.utils import append_csv_row, get_git_commit, get_hardware_info, init_result_ledgers, load_yaml, set_seed, sha256_file, utc_timestamp
 
 def main():
     parser = argparse.ArgumentParser()
@@ -73,6 +73,7 @@ def main():
         "train_time_s": fit["train_time_s"], "gpu": hardware["gpu"],
         "precision_mode": fit["precision_mode"], "mamba_impl": getattr(model, "mamba_impl", "not_applicable"),
         "attn_impl": getattr(model, "attn_impl", "not_applicable"),
+        "config_sha256": sha256_file(args.config),
         "notes": "PTB-XL thresholds selected on validation only; 100 Hz versus 500 Hz is resolution stress test.",
     }
     append_csv_row(result_root / "runs.csv", row, RUN_COLUMNS)
