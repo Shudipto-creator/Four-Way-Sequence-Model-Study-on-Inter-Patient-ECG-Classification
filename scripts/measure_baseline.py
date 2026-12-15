@@ -47,7 +47,7 @@ def main():
     effective_batch = int(train_cfg.get("effective_batch_size", 128))
     accumulation = max(1, int(np.ceil(effective_batch / micro_batch)))
     normal_cap = int(data_cfg.get("epoch_cap_n", 20000))
-    sampler = EpochCappedSampler(train_ds, normal_cap=normal_cap, seed=args.seed)
+    sampler = EpochCappedSampler(train_ds, normal_cap, seed=args.seed)
     train_loader = DataLoader(
         train_ds, batch_size=micro_batch, sampler=sampler,
         num_workers=int(train_cfg.get("num_workers", 0)),
