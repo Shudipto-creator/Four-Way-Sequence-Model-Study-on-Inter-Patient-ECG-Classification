@@ -1,0 +1,14 @@
+task: synthetic_exact_recall
+description: Diagnostic memory probe only. It is not a clinical ECG task.
+distances_beats: [2, 8, 32, 128, 512]
+unseen_distance_beats: 1024
+beat_samples: 288
+sampling_rate: 360
+key_classes: [N, V]
+filler_class: N
+query_marker: flat_plus_spike
+chance_accuracy: 0.5
+train_record_source: strict_subject_train
+validation_record_source: validation_only
+test_record_source: strict_subject_test
+template_selection_seed: 20261215
