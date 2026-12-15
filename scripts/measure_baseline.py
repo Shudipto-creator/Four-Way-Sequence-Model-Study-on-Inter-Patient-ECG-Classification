@@ -141,6 +141,8 @@ def main():
             "parameters": parameter_report["counts"][name],
             "epoch_time_s": fit["mean_epoch_time_s"],
             "train_time_s": fit["train_time_s"],
+            "train_samples_per_epoch": fit["mean_samples_per_epoch"],
+            "train_throughput_sps": fit["mean_train_throughput_sps"],
             "peak_allocated_mb": peak_allocated,
             "precision_mode": fit["precision_mode"],
             "mamba_impl": getattr(model, "mamba_impl", "not_applicable"),
