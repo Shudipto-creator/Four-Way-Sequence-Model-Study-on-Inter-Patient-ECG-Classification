@@ -19,9 +19,9 @@ from ecgstudy.utils import (
 
 RUN_COLUMNS = [
     "run_id", "timestamp", "git_commit", "protocol", "dataset", "task", "model",
-    "variant", "window_s", "length_samples", "tokens", "patch", "seed", "lr",
+    "variant", "window_s", "sampling_rate_hz", "length_samples", "tokens", "patch", "seed", "lr",
     "effective_batch", "params", "epochs_run", "best_epoch", "val_macro_f1",
-    "test_macro_f1_4", "test_macro_f1_5", "f1_N", "f1_S", "f1_V", "f1_F", "f1_Q",
+    "test_macro_f1_4", "test_macro_f1_5", "test_primary_metric", "f1_N", "f1_S", "f1_V", "f1_F", "f1_Q",
     "prec_S", "rec_S", "prec_V", "rec_V", "test_auroc", "train_time_s",
     "epoch_time_s", "gpu", "precision_mode", "mamba_impl", "attn_impl",
     "epoch_cap_N", "config_sha256", "notes",
@@ -127,6 +127,7 @@ def run_mitbih_condition(
         "run_id": run_id, "timestamp": utc_timestamp(), "git_commit": get_git_commit(),
         "protocol": protocol, "dataset": "MIT-BIH", "task": "AAMI beat classification",
         "model": model.model_name, "variant": variant, "window_s": window_seconds,
+        "sampling_rate_hz": int(data_cfg["sampling_rate"]),
         "length_samples": length_samples, "tokens": int(np.ceil(length_samples / patch)),
         "patch": patch, "seed": seed, "lr": selected_lr,
         "effective_batch": effective_batch, "params": count_parameters(model),
@@ -134,6 +135,7 @@ def run_mitbih_condition(
         "val_macro_f1": trained["best_val_macro_f1"],
         "test_macro_f1_4": metrics["macro_f1_4"],
         "test_macro_f1_5": metrics["macro_f1_5"],
+        "test_primary_metric": metrics["macro_f1_4"],
         "f1_N": f1["N"], "f1_S": f1["S"], "f1_V": f1["V"], "f1_F": f1["F"], "f1_Q": f1["Q"],
         "prec_S": precision["S"], "rec_S": recall["S"], "prec_V": precision["V"],
         "rec_V": recall["V"], "test_auroc": "", "train_time_s": trained["train_time_s"],
