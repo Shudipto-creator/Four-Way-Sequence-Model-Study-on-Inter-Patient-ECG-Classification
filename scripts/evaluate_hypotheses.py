@@ -167,11 +167,10 @@ def main():
         slopes = slopes.copy()
         slopes["family"] = slopes["model"].map(family)
         checks = []
-        def check(model_mask, measurement, low, high, label):
+        def check(model_mask, measurement, low, high, label, expected):
             values = slopes.loc[
                 model_mask & (slopes["measurement"] == measurement), "slope"
             ].dropna()
-            expected = 1 if label == "single" else 2
             checks.append({
                 "label": label,
                 "measurement": measurement,
@@ -181,17 +180,20 @@ def main():
             })
         naive = slopes["attn_backend"].astype(str).str.lower() == "naive"
         sdpa = slopes["attn_backend"].astype(str).str.lower().isin(["sdpa", "fused"])
-        check((slopes["family"] == "transformer") & naive, "latency_ms_median", 1.6, 2.2, "single")
-        check(slopes["family"].isin(["mamba", "hybrid"]), "latency_ms_median", 0.8, 1.2, "pair")
-        check((slopes["family"] == "transformer") & naive, "peak_mem_mb", 1.6, 2.2, "single")
+        check((slopes["family"] == "transformer") & naive, "latency_ms_median", 1.6, 2.2, "Transformer naive latency", 1)
+        check(slopes["family"].isin(["mamba", "hybrid"]), "latency_ms_median", 0.8, 1.2, "Mamba and hybrid latency", 2)
+        check((slopes["family"] == "transformer") & naive, "peak_mem_mb", 1.6, 2.2, "Transformer naive memory", 1)
         check(
             slopes["family"].isin(["mamba", "hybrid", "bilstm"])
             | ((slopes["family"] == "transformer") & sdpa),
-            "peak_mem_mb", 0.8, 1.2, "quad",
+            "peak_mem_mb", 0.8, 1.2, "Linear memory families", 4,
         )
         passed = sum(item["pass"] for item in checks)
-        status = "confirmed" if passed == len(checks) else (
-            "partly_confirmed" if passed else "rejected"
+        available = sum(item["n"] > 0 for item in checks)
+        status = (
+            "not_evaluated" if available == 0
+            else "confirmed" if passed == len(checks)
+            else "partly_confirmed" if passed else "rejected"
         )
         rows.append(verdict(
             status,
