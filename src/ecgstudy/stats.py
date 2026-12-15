@@ -84,6 +84,70 @@ def cluster_bootstrap_paired_macro_f1(
     }
 
 
+
+def cluster_bootstrap_seed_averaged_metric(
+    y_true,
+    predictions: dict,
+    groups,
+    labels=(0, 1, 2, 3),
+    n_resamples: int = 2000,
+    confidence: float = 0.95,
+    seed: int = 0,
+) -> dict:
+    """Patient cluster bootstrap of a macro metric averaged over matched seeds."""
+    y_true = np.asarray(y_true)
+    groups = np.asarray(groups, dtype=str)
+    if y_true.ndim != 1 or groups.shape != y_true.shape:
+        raise ValueError("Targets and patient groups must be equal one-dimensional arrays")
+    if not predictions:
+        raise ValueError("At least one seed prediction array is required")
+    unique_groups = np.unique(groups)
+    if unique_groups.size < 2:
+        raise ValueError("At least two independent patient groups are required")
+    indices = {group: np.flatnonzero(groups == group) for group in unique_groups}
+    aligned = {}
+    for run_seed, prediction in predictions.items():
+        value = np.asarray(prediction)
+        if value.shape != y_true.shape:
+            raise ValueError(f"Prediction shape mismatch for seed {run_seed}")
+        aligned[run_seed] = value
+    if n_resamples < 1 or not 0.0 < confidence < 1.0:
+        raise ValueError("Require positive resamples and confidence strictly between 0 and 1")
+
+    seed_scores = {
+        run_seed: f1_score(
+            y_true, prediction, labels=list(labels),
+            average="macro", zero_division=0,
+        )
+        for run_seed, prediction in aligned.items()
+    }
+    point = float(np.mean(list(seed_scores.values())))
+    rng = np.random.default_rng(seed)
+    scores = np.empty(n_resamples, dtype=np.float64)
+    for iteration in range(n_resamples):
+        sampled_groups = rng.choice(unique_groups, size=len(unique_groups), replace=True)
+        selected = np.concatenate([indices[group] for group in sampled_groups])
+        scores[iteration] = np.mean([
+            f1_score(
+                y_true[selected], prediction[selected],
+                labels=list(labels), average="macro", zero_division=0,
+            )
+            for prediction in aligned.values()
+        ])
+    alpha = 1.0 - confidence
+    low, high = np.quantile(scores, [alpha / 2.0, 1.0 - alpha / 2.0])
+    return {
+        "estimate": point,
+        "ci_low": float(low),
+        "ci_high": float(high),
+        "n_groups": int(unique_groups.size),
+        "n_seeds": int(len(aligned)),
+        "n_resamples": int(n_resamples),
+        "confidence": confidence,
+        "seed_scores": {str(key): float(value) for key, value in seed_scores.items()},
+    }
+
+
 def cluster_bootstrap_seed_averaged_paired_macro_f1(
     y_true,
     predictions_a: dict,
