@@ -1,0 +1,177 @@
+"""Shared training loop with validation-only checkpoint selection."""
+from __future__ import annotations
+import copy
+import math
+import time
+from pathlib import Path
+import numpy as np
+import torch
+from torch import nn
+from sklearn.metrics import f1_score
+from ecgstudy.data.labels import AAMI_CLASSES, AAMI_MACRO_CLASSES
+
+def inverse_frequency_weights(labels, num_classes: int = 5, clip: float = 20.0) -> torch.Tensor:
+    values = np.asarray(labels, dtype=np.int64)
+    counts = np.bincount(values, minlength=num_classes).astype(np.float64)
+    weights = np.zeros(num_classes, dtype=np.float64)
+    present = counts > 0
+    if not np.any(present):
+        raise ValueError("Training labels are empty")
+    weights[present] = 1.0 / counts[present]
+    weights[present] /= weights[present].mean()
+    weights = np.clip(weights, 0.0, clip)
+    return torch.tensor(weights, dtype=torch.float32)
+
+def _batch_parts(batch):
+    if len(batch) == 2:
+        return batch[0], batch[1]
+    return batch[0], batch[1]
+
+class Trainer:
+    def __init__(
+        self, model: nn.Module, learning_rate: float = 5e-4,
+        weight_decay: float = 0.01, class_weights: torch.Tensor | None = None,
+        device: str | torch.device = "auto", gradient_clip: float = 1.0,
+        accumulation_steps: int = 1, warmup_fraction: float = 0.05,
+        precision: str = "auto",
+    ):
+        if device == "auto":
+            device = "cuda" if torch.cuda.is_available() else "cpu"
+        self.device = torch.device(device)
+        self.model = model.to(self.device)
+        self.optimizer = torch.optim.AdamW(
+            self.model.parameters(), lr=learning_rate, weight_decay=weight_decay
+        )
+        self.criterion = nn.CrossEntropyLoss(
+            weight=class_weights.to(self.device) if class_weights is not None else None
+        )
+        self.gradient_clip = float(gradient_clip)
+        self.accumulation_steps = max(1, int(accumulation_steps))
+        self.warmup_fraction = float(warmup_fraction)
+        if precision not in {"auto", "fp32", "bf16", "fp16"}:
+            raise ValueError("precision must be auto, fp32, bf16, or fp16")
+        self.precision_mode = self._select_precision(precision)
+        self.scaler = torch.cuda.amp.GradScaler(
+            enabled=self.device.type == "cuda" and self.precision_mode == "fp16"
+        )
+
+    def _select_precision(self, requested: str) -> str:
+        if self.device.type != "cuda" or requested == "fp32":
+            return "fp32"
+        if requested == "bf16":
+            if not torch.cuda.is_bf16_supported():
+                raise RuntimeError("bf16 was requested but this CUDA device does not support it")
+            return "bf16"
+        if requested == "fp16":
+            return "fp16"
+        return "bf16" if torch.cuda.is_bf16_supported() else "fp16"
+
+    def _autocast(self):
+        if self.device.type != "cuda" or self.precision_mode == "fp32":
+            return torch.autocast(device_type="cpu", enabled=False)
+        dtype = torch.bfloat16 if self.precision_mode == "bf16" else torch.float16
+        return torch.autocast(device_type="cuda", dtype=dtype)
+
+    @torch.no_grad()
+    def _validate(self, loader) -> tuple[float, float]:
+        self.model.eval()
+        losses, targets, predictions = [], [], []
+        for batch in loader:
+            x, y = _batch_parts(batch)
+            x = x.to(self.device, non_blocking=True)
+            y = y.to(self.device, non_blocking=True)
+            with self._autocast():
+                logits = self.model(x)
+                loss = self.criterion(logits.float(), y)
+            losses.append(float(loss.item()))
+            targets.append(y.cpu().numpy())
+            predictions.append(logits.argmax(dim=-1).cpu().numpy())
+        y_true = np.concatenate(targets)
+        y_pred = np.concatenate(predictions)
+        class_ids = [AAMI_CLASSES.index(name) for name in AAMI_MACRO_CLASSES]
+        score = f1_score(y_true, y_pred, labels=class_ids, average="macro", zero_division=0)
+        return float(np.mean(losses)), float(score)
+
+    def fit(
+        self, train_loader, validation_loader, epochs: int = 60,
+        patience: int = 10, checkpoint_path: str | Path | None = None,
+    ) -> dict:
+        if len(train_loader) == 0:
+            raise ValueError("Training loader has no batches")
+        total_steps = max(1, epochs * math.ceil(len(train_loader) / self.accumulation_steps))
+        warmup_steps = max(1, int(total_steps * self.warmup_fraction))
+        def schedule(step):
+            if step < warmup_steps:
+                return float(step + 1) / warmup_steps
+            progress = min(1.0, (step - warmup_steps) / max(1, total_steps - warmup_steps))
+            return 0.5 * (1.0 + math.cos(math.pi * progress))
+        scheduler = torch.optim.lr_scheduler.LambdaLR(self.optimizer, schedule)
+        best_score, best_epoch, stale = -float("inf"), 0, 0
+        best_state = None
+        history = []
+        start_time = time.perf_counter()
+        epoch_times = []
+        for epoch in range(int(epochs)):
+            epoch_start = time.perf_counter()
+            sampler = getattr(train_loader, "sampler", None)
+            if hasattr(sampler, "set_epoch"):
+                sampler.set_epoch(epoch)
+            self.model.train()
+            self.optimizer.zero_grad(set_to_none=True)
+            loss_sum, samples_seen = 0.0, 0
+            batches = len(train_loader)
+            for batch_index, batch in enumerate(train_loader):
+                x, y = _batch_parts(batch)
+                x = x.to(self.device, non_blocking=True)
+                y = y.to(self.device, non_blocking=True)
+                with self._autocast():
+                    logits = self.model(x)
+                    loss = self.criterion(logits.float(), y)
+                    scaled_loss = loss / self.accumulation_steps
+                self.scaler.scale(scaled_loss).backward()
+                is_step = ((batch_index + 1) % self.accumulation_steps == 0) or (batch_index + 1 == batches)
+                if is_step:
+                    self.scaler.unscale_(self.optimizer)
+                    torch.nn.utils.clip_grad_norm_(self.model.parameters(), self.gradient_clip)
+                    self.scaler.step(self.optimizer)
+                    self.scaler.update()
+                    self.optimizer.zero_grad(set_to_none=True)
+                    scheduler.step()
+                batch_size = int(y.shape[0])
+                loss_sum += float(loss.item()) * batch_size
+                samples_seen += batch_size
+            val_loss, val_f1 = self._validate(validation_loader)
+            epoch_time = time.perf_counter() - epoch_start
+            epoch_times.append(epoch_time)
+            row = {
+                "epoch": epoch + 1, "train_loss": loss_sum / max(1, samples_seen),
+                "val_loss": val_loss, "val_macro_f1": val_f1,
+                "learning_rate": self.optimizer.param_groups[0]["lr"],
+                "epoch_time_s": epoch_time,
+            }
+            history.append(row)
+            if val_f1 > best_score:
+                best_score, best_epoch, stale = val_f1, epoch + 1, 0
+                best_state = copy.deepcopy(self.model.state_dict())
+                if checkpoint_path is not None:
+                    target = Path(checkpoint_path)
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    temporary = target.with_suffix(target.suffix + ".tmp")
+                    torch.save({
+                        "model_state_dict": best_state, "best_epoch": best_epoch,
+                        "best_val_macro_f1": best_score,
+                    }, temporary)
+                    temporary.replace(target)
+            else:
+                stale += 1
+            if stale >= patience:
+                break
+        if best_state is None:
+            raise RuntimeError("Training did not produce a finite validation checkpoint")
+        self.model.load_state_dict(best_state)
+        return {
+            "history": history, "best_epoch": best_epoch, "best_val_macro_f1": best_score,
+            "epochs_run": len(history), "train_time_s": time.perf_counter() - start_time,
+            "mean_epoch_time_s": float(np.mean(epoch_times)) if epoch_times else float("nan"),
+            "precision_mode": self.precision_mode,
+        }

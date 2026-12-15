@@ -1,0 +1,195 @@
+"""One-condition MIT-BIH experiment runner and synthetic CPU demo."""
+from __future__ import annotations
+import time
+from pathlib import Path
+import numpy as np
+import pandas as pd
+import torch
+from torch.utils.data import DataLoader, TensorDataset
+from ecgstudy.data.datasets import EpochCappedSampler, MITBIHWindowDataset
+from ecgstudy.data.labels import AAMI_CLASSES
+from ecgstudy.data.splits import load_validation_records, resolve_mitbih_splits
+from ecgstudy.evaluate import evaluate_classifier, save_predictions
+from ecgstudy.models.factory import build_model, count_parameters
+from ecgstudy.train import Trainer, inverse_frequency_weights
+from ecgstudy.utils import (
+    append_csv_row, get_git_commit, get_hardware_info, init_result_ledgers,
+    load_config_with_overrides, set_seed, utc_timestamp,
+)
+
+RUN_COLUMNS = [
+    "run_id", "timestamp", "git_commit", "protocol", "dataset", "task", "model",
+    "variant", "window_s", "length_samples", "tokens", "patch", "seed", "lr",
+    "effective_batch", "params", "epochs_run", "best_epoch", "val_macro_f1",
+    "test_macro_f1_4", "test_macro_f1_5", "f1_N", "f1_S", "f1_V", "f1_F", "f1_Q",
+    "prec_S", "rec_S", "prec_V", "rec_V", "test_auroc", "train_time_s",
+    "epoch_time_s", "gpu", "precision_mode", "mamba_impl", "attn_impl",
+    "epoch_cap_N", "notes",
+]
+
+def run_mitbih_condition(
+    config_path: str | Path, model_name: str, window_seconds: float,
+    seed: int, variant: str = "full",
+) -> dict:
+    config = load_config_with_overrides(config_path)
+    data_cfg = config["data"]["mitbih"]
+    protocol = config.get("protocol", "strict_subject")
+    val_records = load_validation_records(data_cfg["validation_records_file"])
+    split = resolve_mitbih_splits(protocol, val_records)
+    index_path = Path(config["paths"]["processed_data"]) / f"mitbih_index_{protocol}.csv"
+    signal_dir = Path(config["paths"]["processed_data"]) / "signals"
+    if not index_path.exists():
+        raise FileNotFoundError(
+            f"Missing {index_path}. Run scripts/preprocess.py with protocol {protocol} first."
+        )
+    set_seed(seed)
+    train_ds = MITBIHWindowDataset(
+        index_path, signal_dir, "train", window_seconds, data_cfg["sampling_rate"]
+    )
+    val_ds = MITBIHWindowDataset(
+        index_path, signal_dir, "validation", window_seconds, data_cfg["sampling_rate"]
+    )
+    test_ds = MITBIHWindowDataset(
+        index_path, signal_dir, "test", window_seconds, data_cfg["sampling_rate"]
+    )
+    train_cfg = config["training"]
+    batch_size = int(train_cfg.get("micro_batch_size", 32))
+    effective_batch = int(train_cfg.get("effective_batch_size", 128))
+    sampler = EpochCappedSampler(
+        train_ds, normal_cap=int(data_cfg.get("epoch_cap_n", 20000)), seed=seed
+    )
+    train_loader = DataLoader(
+        train_ds, batch_size=batch_size, sampler=sampler,
+        num_workers=int(train_cfg.get("num_workers", 0)), pin_memory=torch.cuda.is_available()
+    )
+    val_loader = DataLoader(val_ds, batch_size=batch_size, shuffle=False)
+    test_loader = DataLoader(test_ds, batch_size=batch_size, shuffle=False)
+    class_weights = inverse_frequency_weights(
+        train_ds.labels, len(AAMI_CLASSES), float(train_cfg.get("class_weight_clip", 20.0))
+    )
+    model = build_model(model_name, config, readout_mode="center_plus_global", variant=variant)
+    model_cfg = config["model"]
+    hardware = get_hardware_info()
+    run_id = (
+        f"mitbih_{model_name.lower()}_{window_seconds:g}s_seed{seed}_"
+        f"{protocol}_{variant}"
+    )
+    checkpoint_path = Path(config["paths"]["checkpoints"]) / f"{run_id}.pt"
+    results_dir = Path(config["paths"]["results"])
+    init_result_ledgers(results_dir)
+    trainer = Trainer(
+        model, learning_rate=float(train_cfg["learning_rate_grid"][1]),
+        weight_decay=float(train_cfg["weight_decay"]), class_weights=class_weights,
+        gradient_clip=float(train_cfg["gradient_clip_norm"]),
+        accumulation_steps=max(1, int(np.ceil(effective_batch / batch_size))),
+        warmup_fraction=float(train_cfg["warmup_fraction"]),
+        precision=str(train_cfg.get("mixed_precision", "auto")),
+    )
+    trained = trainer.fit(
+        train_loader, val_loader, int(train_cfg["max_epochs"]),
+        int(train_cfg["early_stopping_patience"]), checkpoint_path,
+    )
+    metrics, outputs = evaluate_classifier(model, test_loader, trainer.device)
+    save_predictions(Path(results_dir) / "preds" / f"{run_id}.npz", outputs)
+    patch = int(model_cfg.get("patch_size", 8))
+    length_samples = int(round(window_seconds * data_cfg["sampling_rate"]))
+    f1, precision, recall = metrics["f1"], metrics["precision"], metrics["recall"]
+    row = {
+        "run_id": run_id, "timestamp": utc_timestamp(), "git_commit": get_git_commit(),
+        "protocol": protocol, "dataset": "MIT-BIH", "task": "AAMI beat classification",
+        "model": model.model_name, "variant": variant, "window_s": window_seconds,
+        "length_samples": length_samples, "tokens": int(np.ceil(length_samples / patch)),
+        "patch": patch, "seed": seed, "lr": float(train_cfg["learning_rate_grid"][1]),
+        "effective_batch": effective_batch, "params": count_parameters(model),
+        "epochs_run": trained["epochs_run"], "best_epoch": trained["best_epoch"],
+        "val_macro_f1": trained["best_val_macro_f1"],
+        "test_macro_f1_4": metrics["macro_f1_4"],
+        "test_macro_f1_5": metrics["macro_f1_5"],
+        "f1_N": f1["N"], "f1_S": f1["S"], "f1_V": f1["V"], "f1_F": f1["F"], "f1_Q": f1["Q"],
+        "prec_S": precision["S"], "rec_S": recall["S"], "prec_V": precision["V"],
+        "rec_V": recall["V"], "test_auroc": "", "train_time_s": trained["train_time_s"],
+        "epoch_time_s": trained["mean_epoch_time_s"], "gpu": hardware["gpu"],
+        "precision_mode": trained["precision_mode"],
+        "mamba_impl": getattr(model, "mamba_impl", "not_applicable"),
+        "attn_impl": getattr(model, "attn_impl", "not_applicable"),
+        "epoch_cap_N": int(data_cfg.get("epoch_cap_n", 20000)),
+        "notes": "Test evaluated once after validation-only checkpoint selection.",
+    }
+    append_csv_row(results_dir / "runs.csv", row, RUN_COLUMNS)
+    return {"run_id": run_id, "metrics": metrics, "training": trained, "checkpoint": str(checkpoint_path)}
+
+def _synthetic_ecg(count: int, seed: int):
+    rng = np.random.default_rng(seed)
+    x = np.zeros((count, 1, 288), dtype=np.float32)
+    y = np.arange(count, dtype=np.int64) % 5
+    t = np.arange(288, dtype=np.float32)
+    for i, label in enumerate(y):
+        baseline = 0.04 * np.sin(2 * np.pi * t / (45 + 3 * label))
+        amplitude = [1.0, 0.7, 1.35, 1.1, 0.5][label]
+        width = [3.5, 5.0, 2.4, 7.0, 4.0][label]
+        qrs = amplitude * np.exp(-0.5 * ((t - 144.0) / width) ** 2)
+        p_wave = 0.12 * np.exp(-0.5 * ((t - 95.0) / 8.0) ** 2)
+        twave = 0.2 * np.exp(-0.5 * ((t - 185.0) / 13.0) ** 2)
+        x[i, 0] = baseline + qrs + p_wave + twave + rng.normal(0, 0.035, len(t))
+    return torch.from_numpy(x), torch.from_numpy(y)
+
+def run_demo(results_dir: str | Path = "results/demo", seed: int = 17) -> dict:
+    """Two synthetic development records and two synthetic test records, CPU-safe."""
+    from ecgstudy.models.factory import build_model
+    from ecgstudy.metrics import multiclass_metrics
+    from torch.utils.data import DataLoader, TensorDataset
+    result_root = Path(results_dir)
+    result_root.mkdir(parents=True, exist_ok=True)
+    train_x, train_y = _synthetic_ecg(100, seed)
+    test_x, test_y = _synthetic_ecg(50, seed + 1)
+    # Each side is explicitly associated with two synthetic record IDs.
+    train_meta = torch.arange(len(train_y)) % 2
+    test_meta = torch.arange(len(test_y)) % 2 + 2
+    train_loader = DataLoader(TensorDataset(train_x, train_y), batch_size=20, shuffle=True)
+    test_loader = DataLoader(TensorDataset(test_x, test_y), batch_size=25, shuffle=False)
+    small_cfg = {
+        "model": {
+            "d_model": 32, "patch_size": 8, "dropout": 0.05,
+            "lstm": {"layers": 1, "hidden_per_direction": 32},
+            "transformer": {"layers": 1, "heads": 4, "ffn_multiplier": 2, "attention_backend": "sdpa"},
+            "mamba": {"layers": 1, "d_state": 4, "d_conv": 3, "expand": 1.0, "implementation": "fallback"},
+            "hybrid": {"layers": 1, "d_state": 4, "d_conv": 3, "mamba_expand": 1.0,
+                       "attention_dim": 16, "attention_heads": 4, "local_radius": 2,
+                       "summary_tokens": 4, "summary_pool": "mean", "gate": "per_channel",
+                       "implementation": "fallback"},
+        }
+    }
+    reports = {}
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    for name in ("bilstm", "transformer", "mamba", "hybrid"):
+        set_seed(seed)
+        model = build_model(name, small_cfg, readout_mode="center_plus_global").to(device)
+        optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3)
+        started = time.perf_counter()
+        for _ in range(2):
+            model.train()
+            for x, y in train_loader:
+                x, y = x.to(device), y.to(device)
+                optimizer.zero_grad(set_to_none=True)
+                loss = torch.nn.functional.cross_entropy(model(x), y)
+                loss.backward()
+                torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+                optimizer.step()
+        model.eval()
+        targets, preds = [], []
+        with torch.inference_mode():
+            for x, y in test_loader:
+                logits = model(x.to(device))
+                targets.append(y.numpy())
+                preds.append(logits.argmax(dim=-1).cpu().numpy())
+        metrics = multiclass_metrics(np.concatenate(targets), np.concatenate(preds))
+        reports[name] = {
+            "metrics": metrics, "parameters": count_parameters(model),
+            "training_seconds": time.perf_counter() - started,
+            "synthetic_train_records": sorted(train_meta.unique().tolist()),
+            "synthetic_test_records": sorted(test_meta.unique().tolist()),
+        }
+    # The demo outputs are explicitly isolated from the real-experiment ledgers.
+    import json
+    (result_root / "demo_summary.json").write_text(json.dumps(reports, indent=2, default=str), encoding="utf-8")
+    return reports
