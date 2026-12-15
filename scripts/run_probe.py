@@ -11,7 +11,7 @@ from torch.utils.data import ConcatDataset, DataLoader
 
 from ecgstudy.data.probe import RecallProbeDataset
 from ecgstudy.models.factory import build_model
-from ecgstudy.probe import evaluate_probe, bootstrap_accuracy_interval
+from ecgstudy.probe import evaluate_probe, bootstrap_accuracy_interval_multiway
 from ecgstudy.utils import (
     PROBE_COLUMNS,
     append_csv_row,
@@ -277,10 +277,11 @@ def main():
     for distance, dataset in datasets["test"].items():
         loader = DataLoader(dataset, batch_size=1, shuffle=False)
         result = evaluate_probe(model, loader, device)
-        low, high = bootstrap_accuracy_interval(
+        low, high = bootstrap_accuracy_interval_multiway(
             result["y_true"],
             result["y_pred"],
-            groups=result["subject_groups"],
+            key_groups=result["key_subject_groups"],
+            filler_groups=result["filler_subject_groups"],
             n_resamples=int(config["evaluation"].get("bootstrap_resamples", 2000)),
             seed=args.seed + distance,
         )
@@ -290,6 +291,8 @@ def main():
             y_true=result["y_true"],
             y_pred=result["y_pred"],
             subject_groups=result["subject_groups"],
+            key_subject_groups=result["key_subject_groups"],
+            filler_subject_groups=result["filler_subject_groups"],
             key_records=result["key_records"],
             key_samples=result["key_samples"],
         )
@@ -352,6 +355,12 @@ def main():
         "subject_groups": {
             name: sorted(values) for name, values in subject_sets.items()
         },
+        "probe_independence_design": (
+            "Each sequence uses one KEY patient and one distinct N-only filler "
+            "donor patient. Filler beat annotations are not reused within a "
+            "split and distance specific dataset. Confidence intervals use a "
+            "two way pigeonhole bootstrap over KEY and filler patients."
+        ),
         "new_rows": new_rows,
     })
     print(f"Saved {len(new_rows)} new probe result rows for {run_id}.")
