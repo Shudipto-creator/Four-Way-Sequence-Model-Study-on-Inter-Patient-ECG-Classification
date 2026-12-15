@@ -38,11 +38,17 @@ def run_mitbih_condition(
         name: build_model(name, config)
         for name in ("bilstm", "transformer", "mamba", "hybrid")
     }
+    parameter_tolerance = float(config["model"]["parameter_match_tolerance"])
     parameter_report = assert_parameter_match(
-        parameter_models, tolerance=float(config["model"]["parameter_match_tolerance"]),
+        parameter_models, tolerance=parameter_tolerance,
         hard_limit=float(config["model"]["parameter_match_hard_limit"]),
     )
     del parameter_models
+    if float(parameter_report["relative_spread"]) > parameter_tolerance:
+        raise RuntimeError(
+            f"Four-model parameter spread {parameter_report['relative_spread']:.4f} "
+            f"exceeds target {parameter_tolerance:.4f}."
+        )
     val_records = load_validation_records(data_cfg["validation_records_file"])
     split = resolve_mitbih_splits(protocol, val_records)
     index_path = Path(config["paths"]["processed_data"]) / f"mitbih_index_{protocol}.csv"
