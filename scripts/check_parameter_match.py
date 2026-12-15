@@ -27,14 +27,15 @@ def main():
     report["timestamp"] = utc_timestamp()
     report["git_commit"] = get_git_commit()
     report["config"] = args.config
+    tolerance = float(config["model"]["parameter_match_tolerance"])
     report["status"] = (
-        "PASS" if report["within_target_tolerance"] else "HARD_LIMIT_ONLY"
+        "PASS" if float(report["relative_spread"]) <= tolerance else "HARD_LIMIT_ONLY"
     )
     print(json.dumps(report, indent=2))
     target = Path(args.output)
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(json.dumps(report, indent=2), encoding="utf-8")
-    if not report["within_target_tolerance"]:
+    if float(report["relative_spread"]) > tolerance:
         raise SystemExit(
             "Parameter spread exceeds the target tolerance. Do not launch experiments."
         )
