@@ -10,9 +10,17 @@ from torch import nn
 from sklearn.metrics import f1_score
 from ecgstudy.data.labels import AAMI_CLASSES, AAMI_MACRO_CLASSES
 
-def inverse_frequency_weights(labels, num_classes: int = 5, clip: float = 20.0) -> torch.Tensor:
+def inverse_frequency_weights(
+    labels, num_classes: int = 5, clip: float = 20.0,
+    normal_cap: int | None = None, normal_class_id: int = 0,
+) -> torch.Tensor:
+    """Compute inverse frequencies from the effective, epoch-capped sampler distribution."""
     values = np.asarray(labels, dtype=np.int64)
     counts = np.bincount(values, minlength=num_classes).astype(np.float64)
+    if normal_cap is not None:
+        if normal_cap < 0 or not 0 <= normal_class_id < num_classes:
+            raise ValueError("Invalid normal class cap or class index")
+        counts[normal_class_id] = min(counts[normal_class_id], normal_cap)
     weights = np.zeros(num_classes, dtype=np.float64)
     present = counts > 0
     if not np.any(present):
