@@ -136,6 +136,7 @@ class Trainer:
         history = []
         start_time = time.perf_counter()
         epoch_times = []
+        train_epoch_times = []
         samples_per_epoch = []
         for epoch in range(int(epochs)):
             epoch_start = time.perf_counter()
@@ -143,6 +144,7 @@ class Trainer:
             if hasattr(sampler, "set_epoch"):
                 sampler.set_epoch(epoch)
             self.model.train()
+            train_epoch_start = time.perf_counter()
             self.optimizer.zero_grad(set_to_none=True)
             loss_numerator, loss_denominator = 0.0, 0.0
             epoch_samples = 0
@@ -179,17 +181,20 @@ class Trainer:
                 self.optimizer.zero_grad(set_to_none=True)
                 scheduler.step()
                 loss_denominator += float(normalizer.item())
+            train_epoch_time = time.perf_counter() - train_epoch_start
             val_loss, val_f1 = self._validate(validation_loader)
             epoch_time = time.perf_counter() - epoch_start
             epoch_times.append(epoch_time)
+            train_epoch_times.append(train_epoch_time)
             samples_per_epoch.append(epoch_samples)
             row = {
                 "epoch": epoch + 1, "train_loss": loss_numerator / max(loss_denominator, 1e-12),
                 "val_loss": val_loss, "val_macro_f1": val_f1,
                 "learning_rate": self.optimizer.param_groups[0]["lr"],
                 "epoch_time_s": epoch_time,
+                "train_epoch_time_s": train_epoch_time,
                 "train_samples": epoch_samples,
-                "train_throughput_sps": epoch_samples / max(epoch_time, 1e-12),
+                "train_throughput_sps": epoch_samples / max(train_epoch_time, 1e-12),
             }
             history.append(row)
             if val_f1 > best_score:
@@ -215,12 +220,15 @@ class Trainer:
             "history": history, "best_epoch": best_epoch, "best_val_macro_f1": best_score,
             "epochs_run": len(history), "train_time_s": time.perf_counter() - start_time,
             "mean_epoch_time_s": float(np.mean(epoch_times)) if epoch_times else float("nan"),
+            "mean_train_epoch_time_s": (
+                float(np.mean(train_epoch_times)) if train_epoch_times else float("nan")
+            ),
             "mean_samples_per_epoch": float(np.mean(samples_per_epoch)) if samples_per_epoch else 0.0,
             "mean_train_throughput_sps": (
                 float(np.mean([
                     samples / max(duration, 1e-12)
-                    for samples, duration in zip(samples_per_epoch, epoch_times)
-                ])) if epoch_times else 0.0
+                    for samples, duration in zip(samples_per_epoch, train_epoch_times)
+                ])) if train_epoch_times else 0.0
             ),
             "precision_mode": self.precision_mode,
         }
