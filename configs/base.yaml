@@ -2,7 +2,7 @@ project: ecg-ssm-study
 schema_version: 1
 protocol: strict_subject
 seeds: [0, 1, 2, 3, 4]
-tier: C
+tier: unselected  # choose a tier only after timing at G4
 
 data:
   mitbih:
