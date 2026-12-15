@@ -17,7 +17,8 @@ class GatedMambaAttentionBlock(nn.Module):
         super().__init__()
         if gate not in {"per_channel", "scalar"}:
             raise ValueError("gate must be per_channel or scalar")
-        if variant not in {"full", "local_only", "summary_only", "no_gate", "mamba_only", "attention_only"}:
+        allowed = {"full", "local_only", "summary_only", "no_gate", "mamba_only", "attention_only"}
+        if variant not in allowed:
             raise ValueError(f"Unknown hybrid variant: {variant}")
         self.variant = variant
         self.norm = nn.LayerNorm(d_model)
@@ -34,40 +35,48 @@ class GatedMambaAttentionBlock(nn.Module):
         nn.init.zeros_(self.gate_projection.bias)
         self.dropout = nn.Dropout(dropout)
         self.mamba_impl = self.mamba.implementation
+        self.d_model = d_model
+        self.attention_dim = attention_dim
 
     def forward(self, x, return_aux: bool = False):
         normalized = self.norm(x)
-        mamba_features = self.mamba(normalized)
-        local_features = self.local(normalized)
-        summary_features = self.summary(normalized)
+        batch, length, _ = normalized.shape
+        if self.variant == "attention_only":
+            mamba_features = torch.zeros_like(x)
+        else:
+            mamba_features = self.mamba(normalized)
+
         if self.variant == "mamba_only":
-            attention_features = torch.zeros_like(mamba_features)
-            gate = torch.ones_like(mamba_features[..., :1])
+            attention_features = torch.zeros_like(x)
+            gate = torch.ones((batch, length, 1), device=x.device, dtype=x.dtype)
             mixed = mamba_features
         else:
-            if self.variant == "local_only":
-                attention_features = self.attention_projection(
-                    torch.cat([local_features, torch.zeros_like(summary_features)], dim=-1)
-                )
-            elif self.variant == "summary_only":
-                attention_features = self.attention_projection(
-                    torch.cat([torch.zeros_like(local_features), summary_features], dim=-1)
+            if self.variant == "summary_only":
+                local_features = torch.zeros(
+                    batch, length, self.attention_dim, device=x.device, dtype=x.dtype
                 )
             else:
-                attention_features = self.attention_projection(
-                    torch.cat([local_features, summary_features], dim=-1)
-                )
+                local_features = self.local(normalized)
+            if self.variant == "local_only":
+                summary_features = torch.zeros_like(local_features)
+            else:
+                summary_features = self.summary(normalized)
+            attention_features = self.attention_projection(
+                torch.cat([local_features, summary_features], dim=-1)
+            )
+
             if self.variant == "attention_only":
-                gate = torch.zeros_like(mamba_features[..., :1])
+                gate = torch.zeros((batch, length, 1), device=x.device, dtype=x.dtype)
                 mixed = attention_features
             elif self.variant == "no_gate":
-                gate = torch.full_like(mamba_features[..., :1], 0.5)
+                gate = torch.full((batch, length, 1), 0.5, device=x.device, dtype=x.dtype)
                 mixed = 0.5 * mamba_features + 0.5 * attention_features
             else:
                 gate = torch.sigmoid(
                     self.gate_projection(torch.cat([mamba_features, attention_features], dim=-1))
                 )
                 mixed = gate * mamba_features + (1.0 - gate) * attention_features
+
         output = x + self.dropout(mixed)
         if return_aux:
             return output, {
