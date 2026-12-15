@@ -52,6 +52,15 @@ def main():
         for learning_rate in train_cfg["learning_rate_grid"]:
             set_seed(0)
             model = build_model(model_name, config)
+            if (
+                model_name in {"mamba", "hybrid"}
+                and model.mamba_impl != "kernel"
+                and not bool(config["model"].get("allow_slow_fallback_training", False))
+            ):
+                raise RuntimeError(
+                    "Learning-rate selection for Mamba and hybrid requires the official CUDA "
+                    "selective-scan kernel. Install mamba-ssm or explicitly enable the slow fallback."
+                )
             trainer = Trainer(
                 model, learning_rate=float(learning_rate),
                 weight_decay=float(train_cfg["weight_decay"]), class_weights=weights,
