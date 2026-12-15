@@ -1,4 +1,7 @@
-from ecgstudy.models.factory import build_model, count_parameters, parameter_match_report
+from ecgstudy.models.factory import (
+    assert_parameter_match, build_model, count_parameters, parameter_match_report,
+)
+from ecgstudy.utils import load_yaml
 
 def test_all_four_model_families_build_and_have_countable_parameters():
     config = {
@@ -15,3 +18,9 @@ def test_all_four_model_families_build_and_have_countable_parameters():
     models = {name: build_model(name, config) for name in ("bilstm", "transformer", "mamba", "hybrid")}
     assert all(count_parameters(model) > 0 for model in models.values())
     assert set(parameter_match_report(models)["counts"]) == set(models)
+
+def test_full_configuration_meets_parameter_match_limit():
+    config = load_yaml("configs/base.yaml")
+    models = {name: build_model(name, config) for name in ("bilstm", "transformer", "mamba", "hybrid")}
+    report = assert_parameter_match(models, tolerance=0.10, hard_limit=0.20)
+    assert report["relative_spread"] <= 0.10, report["counts"]
