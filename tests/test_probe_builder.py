@@ -4,7 +4,8 @@ import torch
 from torch import nn
 from torch.utils.data import DataLoader
 
-from ecgstudy.data.probe import RecallProbeDataset, evaluate_probe
+from ecgstudy.data.probe import RecallProbeDataset
+from ecgstudy.probe import evaluate_probe
 from ecgstudy.models.readout import SequenceReadout
 
 
