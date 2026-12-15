@@ -1,0 +1,105 @@
+"""Train and evaluate a mixed-distance synthetic exact-recall probe."""
+from __future__ import annotations
+import argparse
+import csv
+from pathlib import Path
+import torch
+from torch.utils.data import ConcatDataset, DataLoader
+from ecgstudy.data.probe import RecallProbeDataset
+from ecgstudy.models.factory import build_model
+from ecgstudy.probe import evaluate_probe, bootstrap_accuracy_interval
+from ecgstudy.utils import get_git_commit, load_yaml, set_seed
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--config", default="configs/base.yaml")
+    parser.add_argument("--model", choices=["bilstm", "transformer", "mamba", "hybrid"], required=True)
+    parser.add_argument("--epochs", type=int, default=10)
+    parser.add_argument("--examples-per-key", type=int, default=64)
+    parser.add_argument("--distances", nargs="+", type=int, default=[2, 8, 32, 128, 512])
+    parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--implementation", choices=["auto", "kernel", "fallback"], default="auto")
+    args = parser.parse_args()
+    config = load_yaml(args.config)
+    protocol = config.get("protocol", "strict_subject")
+    index = Path(config["paths"]["processed_data"]) / f"mitbih_index_{protocol}.csv"
+    signals = Path(config["paths"]["processed_data"]) / "signals"
+    datasets = {
+        split: {
+            d: RecallProbeDataset(index, signals, split, d, args.examples_per_key, args.seed + d)
+            for d in args.distances
+        } for split in ("train", "validation", "test")
+    }
+    train_set = ConcatDataset(list(datasets["train"].values()))
+    train_loader = DataLoader(train_set, batch_size=1, shuffle=True)
+    val_set = ConcatDataset(list(datasets["validation"].values()))
+    val_loader = DataLoader(val_set, batch_size=1, shuffle=False)
+    model_config = dict(config)
+    model_config["model"] = dict(config["model"])
+    model_config["model"]["mamba"] = dict(config["model"]["mamba"])
+    model_config["model"]["mamba"]["implementation"] = args.implementation
+    model_config["model"]["hybrid"] = dict(config["model"]["hybrid"])
+    model_config["model"]["hybrid"]["implementation"] = args.implementation
+    model = build_model(args.model, model_config, num_classes=2, readout_mode="query")
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    model.to(device)
+    optimizer = torch.optim.AdamW(model.parameters(), lr=5e-4, weight_decay=0.01)
+    criterion = torch.nn.CrossEntropyLoss()
+    best_score, best_state = -1.0, None
+    for epoch in range(args.epochs):
+        model.train()
+        for x, y, metadata in train_loader:
+            x, y = x.to(device), y.to(device)
+            center = metadata["center_sample"].to(device)
+            optimizer.zero_grad(set_to_none=True)
+            logits = model(x, center_sample=center)
+            loss = criterion(logits, y)
+            loss.backward()
+            torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+            optimizer.step()
+        model.eval()
+        correct, total = 0, 0
+        with torch.inference_mode():
+            for x, y, metadata in val_loader:
+                logits = model(x.to(device), center_sample=metadata["center_sample"].to(device))
+                correct += int((logits.argmax(-1).cpu() == y).sum())
+                total += len(y)
+        score = correct / max(total, 1)
+        if score > best_score:
+            best_score = score
+            best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+        print(f"epoch={epoch+1} validation_accuracy={score:.4f}")
+    if best_state is None:
+        raise RuntimeError("Probe training did not produce a valid checkpoint")
+    model.load_state_dict(best_state)
+    checkpoint_path = Path(config["paths"]["checkpoints"]) / f"probe_{args.model}_seed{args.seed}.pt"
+    checkpoint_path.parent.mkdir(parents=True, exist_ok=True)
+    torch.save({"model_state_dict": best_state, "best_val_accuracy": best_score}, checkpoint_path)
+    rows = []
+    for distance, dataset in datasets["test"].items():
+        loader = DataLoader(dataset, batch_size=1, shuffle=False)
+        result = evaluate_probe(model, loader, device)
+        low, high = bootstrap_accuracy_interval(
+            result["y_true"], result["y_pred"], n_resamples=2000, seed=args.seed
+        )
+        rows.append({
+            "model": model.model_name, "variant": "full", "protocol": protocol,
+            "d_beats": distance, "seed": args.seed, "n_test": result["n_test"],
+            "accuracy": result["accuracy"], "ci_low": low, "ci_high": high,
+            "trained_max_d": max(args.distances),
+            "attn_impl": getattr(model, "attn_impl", "not_applicable"),
+            "git_commit": get_git_commit(),
+        })
+    result_path = Path(config["paths"]["results"]) / "probe.csv"
+    result_path.parent.mkdir(parents=True, exist_ok=True)
+    columns = ["model","variant","protocol","d_beats","seed","n_test","accuracy","ci_low","ci_high","trained_max_d","attn_impl","git_commit"]
+    exists = result_path.exists() and result_path.stat().st_size > 0
+    with result_path.open("a", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=columns)
+        if not exists:
+            writer.writeheader()
+        writer.writerows(rows)
+    print(rows)
+
+if __name__ == "__main__":
+    main()
