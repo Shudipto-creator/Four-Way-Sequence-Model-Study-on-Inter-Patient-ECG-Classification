@@ -18,12 +18,18 @@ python scripts/select_learning_rates.py --config "$CONFIG"
 if [[ "$TIER" == "A" ]]; then
   WINDOWS=(0.8 3 6 12)
   SEEDS=(0 1 2 3 4)
+  PTB_RATES=(100 500)
+  PROBE_DISTANCES=(2 8 32 128 512)
 elif [[ "$TIER" == "B" ]]; then
   WINDOWS=(0.8 3 12)
   SEEDS=(0 1 2)
+  PTB_RATES=(100)
+  PROBE_DISTANCES=(8 32 128)
 else
   WINDOWS=(0.8 6)
   SEEDS=(0 1 2)
+  PTB_RATES=()
+  PROBE_DISTANCES=(8 128)
 fi
 
 for WINDOW in "\${WINDOWS[@]}"; do
@@ -39,9 +45,24 @@ for WINDOW in "\${WINDOWS[@]}"; do
   done
 done
 
+for RATE in "\${PTB_RATES[@]}"; do
+  for MODEL in bilstm transformer mamba hybrid; do
+    for SEED in "\${SEEDS[@]}"; do
+      RUN_ID="ptbxl_\${MODEL}_\${RATE}hz_seed\${SEED}"
+      if [[ -f results/runs.csv ]] && grep -q "^$RUN_ID," results/runs.csv; then
+        echo "Skipping completed run $RUN_ID"
+        continue
+      fi
+      python scripts/run_ptbxl.py --config "$CONFIG" --model "$MODEL" --sampling-rate "$RATE" --seed "$SEED"
+    done
+  done
+done
+
+python scripts/profile_efficiency.py --config "$CONFIG" --mode real --windows 0.8 3 6 12 --batches 1 32
 python scripts/profile_efficiency.py --config "$CONFIG" --mode synthetic
 for MODEL in mamba transformer hybrid bilstm; do
-  python scripts/run_probe.py --config "$CONFIG" --model "$MODEL"
+  python scripts/run_probe.py --config "$CONFIG" --model "$MODEL" --distances "\${PROBE_DISTANCES[@]}"
 done
+python scripts/statistical_analysis.py
 python scripts/make_tables.py
 python scripts/make_figures.py
