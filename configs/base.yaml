@@ -63,6 +63,7 @@ model:
     gate: per_channel
   parameter_match_tolerance: 0.10
   parameter_match_hard_limit: 0.20
+  allow_slow_fallback_training: false
 
 training:
   optimizer: adamw
