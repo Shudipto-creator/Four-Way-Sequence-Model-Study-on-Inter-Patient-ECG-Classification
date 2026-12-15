@@ -73,6 +73,14 @@ def main():
     model = build_model(
         args.model, config, input_channels=12, num_classes=5, readout_mode="global"
     )
+    if (
+        args.model in {"mamba", "hybrid"}
+        and model.mamba_impl != "kernel"
+        and not bool(config["model"].get("allow_slow_fallback_training", False))
+    ):
+        raise RuntimeError(
+            "PTB-XL Mamba and hybrid training requires the official CUDA selective-scan kernel."
+        )
     trainer = PTBXLTrainer(
         model,
         learning_rate=learning_rate,
