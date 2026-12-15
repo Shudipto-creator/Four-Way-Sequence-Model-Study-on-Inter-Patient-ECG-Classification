@@ -3,6 +3,7 @@ import pytest
 from ecgstudy.stats import (
     bootstrap_metric_by_group, cluster_bootstrap_paired_macro_f1,
     cluster_bootstrap_seed_averaged_metric,
+    cluster_bootstrap_seed_averaged_paired_accuracy,
     cluster_bootstrap_seed_averaged_paired_macro_f1, fit_loglog_slope,
 )
 
@@ -66,4 +67,19 @@ def test_seed_averaged_metric_bootstraps_patients_not_beats():
     assert result["ci_low"] == pytest.approx(1.0)
     assert result["ci_high"] == pytest.approx(1.0)
     assert result["n_groups"] == 3
+    assert result["n_seeds"] == 2
+
+
+def test_seed_averaged_paired_accuracy_bootstrap_uses_identical_subjects():
+    y = np.tile(np.asarray([0, 1]), 4)
+    groups = np.repeat(np.asarray(["a", "b", "c", "d"]), 2)
+    good = {0: y.copy(), 1: y.copy()}
+    bad = {0: np.zeros_like(y), 1: np.zeros_like(y)}
+    result = cluster_bootstrap_seed_averaged_paired_accuracy(
+        y, good, bad, groups, n_resamples=100, seed=3,
+    )
+    assert result["estimate_a"] == pytest.approx(1.0)
+    assert result["estimate_b"] == pytest.approx(0.5)
+    assert result["difference"] == pytest.approx(0.5)
+    assert result["n_groups"] == 4
     assert result["n_seeds"] == 2
