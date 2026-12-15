@@ -12,9 +12,10 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     env:
       ECGSTUDY_GIT_COMMIT: ${{ github.sha }}
+      MPLBACKEND: Agg
     steps:
       - name: Download repository source
         run: |
@@ -36,6 +37,24 @@ jobs:
       - name: Compile source and scripts
         working-directory: source
         run: python -m compileall -q src scripts tests
+      - name: Check experiment runner shell syntax
+        working-directory: source
+        run: bash -n scripts/run_all.sh
       - name: Run unit tests
         working-directory: source
         run: pytest -q
+      - name: Verify registered model parameter counts
+        working-directory: source
+        run: python scripts/check_parameter_match.py
+      - name: Run isolated synthetic demo smoke test
+        working-directory: source
+        run: python scripts/run_experiment.py --demo
+      - name: Smoke test statistics and report generation without empirical data
+        working-directory: source
+        run: |
+          python scripts/statistical_analysis.py --results results
+          python scripts/analyze_probe.py --results results
+          python scripts/evaluate_hypotheses.py --results results
+          python scripts/make_interpretability.py --config configs/base.yaml --results results
+          python scripts/make_tables.py --results results --config configs/base.yaml
+          python scripts/make_figures.py --results results --config configs/base.yaml
