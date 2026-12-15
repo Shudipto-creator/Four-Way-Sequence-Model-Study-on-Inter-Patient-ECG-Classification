@@ -38,8 +38,14 @@ Newest entries are appended. Decisions that change the registered protocol are a
 
 
 ## 2026-12-16, recall probe source separation
-- Decision: every probe sequence uses a KEY beat from one subject and N-only filler beats from a different subject. Filler annotation instances are not reused within one split and distance-specific dataset.
+- Decision: every probe sequence uses a KEY beat from one subject and N-only filler beats from a different subject. Filler annotations are unique within each sequence and may be reused across sequences. Donor patient IDs are retained for clustered inference.
 - Reason: the earlier split-wide N filler pool could draw from the KEY subject, and bootstrapping only the KEY patient did not account for repeated donor patients.
 - Statistical effect: probe intervals use a two-way pigeonhole bootstrap over KEY and filler donor subject groups. Paired comparisons reuse the same two-way weights for both models.
 - Limitation: a probe run stops when the split lacks enough unique filler annotations. The probe remains a synthetic diagnostic and is not clinical evidence.
 - Status: implemented and covered by unit tests; full distance runs remain unexecuted.
+
+
+## 2026-12-16, recall filler allocation feasibility
+- Decision: sample distinct N annotations within each individual filler sequence, but allow the same annotation to be reused across different sequences from the same donor subject.
+- Reason: preventing reuse across all examples can exhaust the fixed test pool for long distances, even when each individual sequence is valid. Reuse across sequences does not create independent patients and is handled by the two-way subject bootstrap.
+- Effect: the requested 512 and 1024 beat distances remain feasible when at least one non-KEY donor has enough N beats for an individual sequence. If no eligible donor exists, the probe stops with an explicit error.
