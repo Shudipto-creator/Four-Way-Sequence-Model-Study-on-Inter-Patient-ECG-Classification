@@ -103,7 +103,13 @@ def run_mitbih_condition(
         variant=variant,
     )
     if (
-        model_name.lower().replace("-", "_") in {"mamba", "bimamba", "hybrid", "gated_hybrid", "mamba_attention"}
+        (
+            model_name.lower().replace("-", "_") in {"mamba", "bimamba"}
+            or (
+                model_name.lower().replace("-", "_") in {"hybrid", "gated_hybrid", "mamba_attention"}
+                and variant != "attention_only"
+            )
+        )
         and model.mamba_impl == "fallback"
         and not bool(config["model"].get("allow_slow_fallback_training", False))
     ):
@@ -146,8 +152,10 @@ def run_mitbih_condition(
     pd.DataFrame(trained["history"]).to_csv(history_path, index=False)
     config_payload = json.dumps(config, sort_keys=True, separators=(",", ":"), default=str)
     config_hash = hashlib.sha256(config_payload.encode("utf-8")).hexdigest()
+    base_config_hash = sha256_file(config_path)
     write_json_atomic(results_dir / "metadata" / f"{run_id}.json", {
         "run_id": run_id, "git_commit": get_git_commit(), "config_sha256": config_hash,
+        "base_config_sha256": base_config_hash,
         "config_path": str(config_path), "override_path": str(override_path) if override_path else None,
         "experiment_tag": experiment_tag, "config": config, "protocol": protocol,
         "train_records": list(split.train_records),
