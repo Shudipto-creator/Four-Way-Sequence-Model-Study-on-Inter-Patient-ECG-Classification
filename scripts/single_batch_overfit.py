@@ -1,4 +1,4 @@
-"""Run the G3 tiny-set overfit gate on development records only."""
+"""Run the G3 single-batch overfit gate using development records only."""
 from __future__ import annotations
 
 import argparse
@@ -8,7 +8,6 @@ from pathlib import Path
 
 import numpy as np
 import torch
-from sklearn.metrics import accuracy_score
 from torch.utils.data import DataLoader, Subset
 
 from ecgstudy.data.datasets import MITBIHWindowDataset
@@ -17,23 +16,30 @@ from ecgstudy.models.factory import build_model, count_parameters
 from ecgstudy.utils import get_git_commit, get_hardware_info, load_yaml, set_seed, utc_timestamp
 
 
-def balanced_subset(labels: np.ndarray, per_class: int, seed: int) -> list[int]:
+def balanced_subset(
+    labels: np.ndarray, total_samples: int = 64, seed: int = 71,
+) -> tuple[list[int], dict[int, int]]:
+    """Select a nearly balanced fixed subset containing every AAMI class."""
+    labels = np.asarray(labels, dtype=np.int64)
+    if total_samples < 5:
+        raise ValueError("The overfit subset must contain at least one example per AAMI class.")
+    base, remainder = divmod(total_samples, 5)
+    requested = {
+        class_id: base + (1 if class_id < remainder else 0)
+        for class_id in range(5)
+    }
     rng = np.random.default_rng(seed)
     selected = []
-    absent = []
-    for class_id in sorted(np.unique(labels).tolist()):
+    for class_id, count in requested.items():
         candidates = np.flatnonzero(labels == class_id)
-        if len(candidates) < per_class:
-            absent.append((int(class_id), int(len(candidates))))
-            continue
-        selected.extend(rng.choice(candidates, size=per_class, replace=False).tolist())
-    if absent:
-        raise RuntimeError(
-            f"Insufficient examples for a balanced overfit subset: {absent}. "
-            "Do not silently reduce the declared sample count."
-        )
+        if len(candidates) < count:
+            raise RuntimeError(
+                f"AAMI class {class_id} has {len(candidates)} training examples, "
+                f"but the G3 subset requires {count}. Stop and inspect G1 class support."
+            )
+        selected.extend(rng.choice(candidates, size=count, replace=False).tolist())
     rng.shuffle(selected)
-    return selected
+    return selected, requested
 
 
 def main():
@@ -43,9 +49,8 @@ def main():
         "--models", nargs="+", default=["bilstm", "transformer", "mamba", "hybrid"]
     )
     parser.add_argument("--window", type=float, default=3.0)
-    parser.add_argument("--per-class", type=int, default=13)
+    parser.add_argument("--samples", type=int, default=64)
     parser.add_argument("--epochs", type=int, default=100)
-    parser.add_argument("--batch-size", type=int, default=16)
     parser.add_argument("--seed", type=int, default=71)
     args = parser.parse_args()
 
@@ -55,15 +60,21 @@ def main():
     split = resolve_mitbih_splits(
         protocol, load_validation_records(data_cfg["validation_records_file"])
     )
-    index = Path(config["paths"]["processed_data"]) / f"mitbih_index_{protocol}.csv"
-    signals = Path(config["paths"]["processed_data"]) / "signals"
+    processed = Path(config["paths"]["processed_data"])
+    index_path = processed / f"mitbih_index_{protocol}.csv"
+    signal_dir = processed / "signals"
     full_dataset = MITBIHWindowDataset(
-        index, signals, "train", args.window, int(data_cfg["sampling_rate"])
+        index_path, signal_dir, "train", args.window, int(data_cfg["sampling_rate"])
     )
-    indices = balanced_subset(full_dataset.labels, args.per_class, args.seed)
+    indices, class_counts = balanced_subset(
+        full_dataset.labels, total_samples=args.samples, seed=args.seed
+    )
     dataset = Subset(full_dataset, indices)
-    loader = DataLoader(dataset, batch_size=args.batch_size, shuffle=True)
+    loader = DataLoader(dataset, batch_size=len(dataset), shuffle=False)
+    x_batch, y_batch, _metadata = next(iter(loader))
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    x_batch, y_batch = x_batch.to(device), y_batch.to(device)
+
     report = {
         "gate": "G3",
         "timestamp": utc_timestamp(),
@@ -74,8 +85,8 @@ def main():
         "test_records_touched": False,
         "seed": args.seed,
         "window_seconds": args.window,
-        "examples_per_class": args.per_class,
         "sample_count": len(dataset),
+        "class_counts": class_counts,
         "device": get_hardware_info(),
         "models": {},
     }
@@ -93,9 +104,7 @@ def main():
                 "CUDA selective-scan kernel before running the full G3 gate."
             )
         model = model.to(device)
-        optimizer = torch.optim.AdamW(
-            model.parameters(), lr=1e-3, weight_decay=0.0
-        )
+        optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3, weight_decay=0.0)
         criterion = torch.nn.CrossEntropyLoss()
         history = []
         best_accuracy = 0.0
@@ -104,32 +113,21 @@ def main():
 
         for epoch in range(args.epochs):
             model.train()
-            total_loss, count = 0.0, 0
-            for x, y, _metadata in loader:
-                x, y = x.to(device), y.to(device)
-                optimizer.zero_grad(set_to_none=True)
-                logits = model(x)
-                loss = criterion(logits, y)
-                loss.backward()
-                torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
-                optimizer.step()
-                total_loss += float(loss.item()) * len(y)
-                count += len(y)
+            optimizer.zero_grad(set_to_none=True)
+            logits = model(x_batch)
+            loss = criterion(logits, y_batch)
+            loss.backward()
+            torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+            optimizer.step()
 
             model.eval()
-            truth, predictions = [], []
             with torch.inference_mode():
-                for x, y, _metadata in DataLoader(
-                    dataset, batch_size=args.batch_size, shuffle=False
-                ):
-                    logits = model(x.to(device))
-                    truth.extend(y.numpy().tolist())
-                    predictions.extend(logits.argmax(dim=-1).cpu().numpy().tolist())
-            accuracy = float(accuracy_score(truth, predictions))
+                predictions = model(x_batch).argmax(dim=-1)
+                accuracy = float((predictions == y_batch).float().mean().item())
             best_accuracy = max(best_accuracy, accuracy)
             history.append({
                 "epoch": epoch + 1,
-                "mean_train_loss": total_loss / max(count, 1),
+                "train_loss": float(loss.item()),
                 "train_accuracy": accuracy,
             })
             if accuracy >= 0.98:
@@ -141,18 +139,18 @@ def main():
 
         duration = time.perf_counter() - start
         status = "PASS" if stable_success_epochs >= 3 else "FAIL"
-        model_result = {
+        report["models"][name] = {
             "status": status,
             "model": model.model_name,
             "parameters": count_parameters(model),
             "epochs_run": len(history),
             "best_train_accuracy": best_accuracy,
             "final_train_accuracy": history[-1]["train_accuracy"],
-            "final_train_loss": history[-1]["mean_train_loss"],
+            "final_train_loss": history[-1]["train_loss"],
             "elapsed_seconds": duration,
+            "mamba_impl": getattr(model, "mamba_impl", "not_applicable"),
             "history": history,
         }
-        report["models"][name] = model_result
         print(name, status, f"accuracy={best_accuracy:.4f}", f"seconds={duration:.1f}")
 
     report["status"] = (
@@ -162,7 +160,11 @@ def main():
     target = Path(config["paths"]["results"]) / "gates" / "G3_single_batch_overfit.json"
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(json.dumps(report, indent=2), encoding="utf-8")
-    print(json.dumps({k: v for k, v in report.items() if k != "models"}, indent=2))
+    print(json.dumps({
+        "status": report["status"],
+        "sample_count": report["sample_count"],
+        "class_counts": report["class_counts"],
+    }, indent=2))
     if report["status"] != "PASS":
         raise SystemExit("G3 failed. Fix the model or training path before baseline runs.")
 
