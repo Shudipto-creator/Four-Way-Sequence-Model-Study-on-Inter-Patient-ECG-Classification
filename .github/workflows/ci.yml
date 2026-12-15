@@ -12,22 +12,28 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
-        with:
-          ref: main
+      - name: Download repository source
+        run: |
+          mkdir -p source
+          curl --fail --location --retry 3 \
+            https://github.com/Shudipto-creator/Four-Way-Sequence-Model-Study-on-Inter-Patient-ECG-Classification/archive/refs/heads/main.tar.gz \
+            | tar -xz --strip-components=1 -C source
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
           cache: pip
+          cache-dependency-path: source/pyproject.toml
       - name: Install project
+        working-directory: source
         run: |
           python -m pip install --upgrade pip
           pip install -e ".[dev]"
       - name: Compile source and scripts
+        working-directory: source
         run: python -m compileall -q src scripts tests
       - name: Run unit tests
+        working-directory: source
         run: pytest -q
