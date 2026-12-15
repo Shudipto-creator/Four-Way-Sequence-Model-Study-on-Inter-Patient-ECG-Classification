@@ -6,13 +6,13 @@ import time
 from pathlib import Path
 import numpy as np
 import torch
-from sklearn.metrics import f1_score
 from ecgstudy.metrics import multilabel_metrics, select_f1_thresholds
 
 class PTBXLTrainer:
     def __init__(
         self, model, learning_rate=5e-4, weight_decay=0.01, device="auto",
-        gradient_clip=1.0, precision="auto",
+        gradient_clip=1.0, precision="auto", accumulation_steps=1,
+        warmup_fraction=0.05,
     ):
         if device == "auto":
             device = "cuda" if torch.cuda.is_available() else "cpu"
@@ -22,15 +22,19 @@ class PTBXLTrainer:
             self.model.parameters(), lr=learning_rate, weight_decay=weight_decay
         )
         self.criterion = torch.nn.BCEWithLogitsLoss()
-        self.gradient_clip = gradient_clip
+        self.gradient_clip = float(gradient_clip)
+        self.accumulation_steps = max(1, int(accumulation_steps))
+        self.warmup_fraction = float(warmup_fraction)
         if self.device.type != "cuda" or precision == "fp32":
             self.precision_mode = "fp32"
         elif precision == "bf16" or (precision == "auto" and torch.cuda.is_bf16_supported()):
             if not torch.cuda.is_bf16_supported():
                 raise RuntimeError("bf16 requested but unsupported by this GPU")
             self.precision_mode = "bf16"
-        else:
+        elif precision in {"auto", "fp16"}:
             self.precision_mode = "fp16"
+        else:
+            raise ValueError("precision must be auto, fp32, bf16, or fp16")
         self.scaler = torch.amp.GradScaler(
             "cuda", enabled=self.device.type == "cuda" and self.precision_mode == "fp16"
         )
@@ -44,81 +48,100 @@ class PTBXLTrainer:
     @torch.no_grad()
     def evaluate(self, loader, thresholds=None):
         self.model.eval()
-        targets, probs, losses = [], [], []
+        targets, probabilities, losses = [], [], []
         for x, y, _metadata in loader:
             x, y = x.to(self.device), y.to(self.device).float()
             with self._autocast():
                 logits = self.model(x)
                 loss = self.criterion(logits.float(), y)
             targets.append(y.cpu().numpy())
-            probs.append(torch.sigmoid(logits.float()).cpu().numpy())
+            probabilities.append(torch.sigmoid(logits.float()).cpu().numpy())
             losses.append(float(loss.item()))
-        y_true, probabilities = np.concatenate(targets), np.concatenate(probs)
-        chosen = thresholds
-        if chosen is None:
-            chosen = np.full(y_true.shape[1], 0.5, dtype=np.float64)
-        metrics = multilabel_metrics(y_true, probabilities, chosen)
+        y_true, probs = np.concatenate(targets), np.concatenate(probabilities)
+        chosen = thresholds if thresholds is not None else np.full(y_true.shape[1], 0.5)
+        metrics = multilabel_metrics(y_true, probs, chosen)
         metrics["loss"] = float(np.mean(losses))
-        return metrics, y_true, probabilities
+        return metrics, y_true, probs
 
     def fit(self, train_loader, validation_loader, epochs=60, patience=10, checkpoint_path=None):
-        steps = max(1, epochs * len(train_loader))
-        warmup = max(1, int(steps * 0.05))
+        if len(train_loader) == 0:
+            raise ValueError("PTB-XL training loader has no batches")
+        updates_per_epoch = math.ceil(len(train_loader) / self.accumulation_steps)
+        total_updates = max(1, epochs * updates_per_epoch)
+        warmup = max(1, int(total_updates * self.warmup_fraction))
+
         def schedule(step):
             if step < warmup:
                 return (step + 1) / warmup
-            p = min(1.0, (step - warmup) / max(1, steps - warmup))
-            return 0.5 * (1 + math.cos(math.pi * p))
+            progress = min(1.0, (step - warmup) / max(1, total_updates - warmup))
+            return 0.5 * (1 + math.cos(math.pi * progress))
+
         scheduler = torch.optim.lr_scheduler.LambdaLR(self.optimizer, schedule)
         best, best_epoch, stale, best_state = -float("inf"), 0, 0, None
+        best_thresholds = None
         start = time.perf_counter()
         history = []
         for epoch in range(epochs):
             self.model.train()
+            self.optimizer.zero_grad(set_to_none=True)
             total, count = 0.0, 0
-            for x, y, _metadata in train_loader:
+            batches = len(train_loader)
+            for batch_index, (x, y, _metadata) in enumerate(train_loader):
                 x, y = x.to(self.device), y.to(self.device).float()
-                self.optimizer.zero_grad(set_to_none=True)
+                group_start = (batch_index // self.accumulation_steps) * self.accumulation_steps
+                group_size = min(self.accumulation_steps, batches - group_start)
                 with self._autocast():
                     logits = self.model(x)
                     loss = self.criterion(logits.float(), y)
-                self.scaler.scale(loss).backward()
-                self.scaler.unscale_(self.optimizer)
-                torch.nn.utils.clip_grad_norm_(self.model.parameters(), self.gradient_clip)
-                self.scaler.step(self.optimizer)
-                self.scaler.update()
-                scheduler.step()
+                    scaled_loss = loss / group_size
+                self.scaler.scale(scaled_loss).backward()
+                is_step = (
+                    (batch_index + 1) % self.accumulation_steps == 0
+                    or batch_index + 1 == batches
+                )
+                if is_step:
+                    self.scaler.unscale_(self.optimizer)
+                    torch.nn.utils.clip_grad_norm_(self.model.parameters(), self.gradient_clip)
+                    self.scaler.step(self.optimizer)
+                    self.scaler.update()
+                    self.optimizer.zero_grad(set_to_none=True)
+                    scheduler.step()
                 total += float(loss.item()) * len(y)
                 count += len(y)
-            raw_val, yv, pv = self.evaluate(validation_loader)
-            thresholds = select_f1_thresholds(yv, pv)
-            val = multilabel_metrics(yv, pv, thresholds)
-            score = val["macro_f1"]
-            history.append({"epoch": epoch + 1, "train_loss": total / max(count, 1),
-                            "val_loss": raw_val["loss"], "val_macro_f1": score,
-                            "val_macro_auroc": raw_val["macro_auroc"]})
+
+            raw_val, y_val, p_val = self.evaluate(validation_loader)
+            thresholds = select_f1_thresholds(y_val, p_val)
+            val_metrics = multilabel_metrics(y_val, p_val, thresholds)
+            score = val_metrics["macro_f1"]
+            history.append({
+                "epoch": epoch + 1, "train_loss": total / max(count, 1),
+                "val_loss": raw_val["loss"], "val_macro_f1": score,
+                "val_macro_auroc": raw_val["macro_auroc"],
+                "learning_rate": self.optimizer.param_groups[0]["lr"],
+            })
             if score > best:
                 best, best_epoch, stale = score, epoch + 1, 0
                 best_state = copy.deepcopy(self.model.state_dict())
-                if checkpoint_path:
+                best_thresholds = np.asarray(thresholds, dtype=np.float64)
+                if checkpoint_path is not None:
                     target = Path(checkpoint_path)
                     target.parent.mkdir(parents=True, exist_ok=True)
-                    temp = target.with_suffix(target.suffix + ".tmp")
-                    torch.save({"model_state_dict": best_state, "thresholds": thresholds,
-                                "best_epoch": best_epoch, "best_val_macro_f1": best}, temp)
-                    temp.replace(target)
+                    temporary = target.with_suffix(target.suffix + ".tmp")
+                    torch.save({
+                        "model_state_dict": best_state, "thresholds": best_thresholds,
+                        "best_epoch": best_epoch, "best_val_macro_f1": best,
+                    }, temporary)
+                    temporary.replace(target)
             else:
                 stale += 1
             if stale >= patience:
                 break
-        if best_state is None:
-            raise RuntimeError("PTB-XL training did not produce a checkpoint")
+        if best_state is None or best_thresholds is None:
+            raise RuntimeError("PTB-XL training did not produce a validation checkpoint")
         self.model.load_state_dict(best_state)
-        final_val, yv, pv = self.evaluate(validation_loader)
-        thresholds = select_f1_thresholds(yv, pv)
         return {
             "history": history, "best_epoch": best_epoch,
-            "best_val_macro_f1": best, "thresholds": thresholds,
+            "best_val_macro_f1": best, "thresholds": best_thresholds,
             "epochs_run": len(history), "train_time_s": time.perf_counter() - start,
             "precision_mode": self.precision_mode,
         }
