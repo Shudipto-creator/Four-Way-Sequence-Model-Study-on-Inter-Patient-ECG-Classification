@@ -40,6 +40,7 @@ def main():
     model_config["model"]["mamba"]["implementation"] = args.implementation
     model_config["model"]["hybrid"] = dict(config["model"]["hybrid"])
     model_config["model"]["hybrid"]["implementation"] = args.implementation
+    set_seed(args.seed)
     model = build_model(args.model, model_config, num_classes=2, readout_mode="query")
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     model.to(device)
