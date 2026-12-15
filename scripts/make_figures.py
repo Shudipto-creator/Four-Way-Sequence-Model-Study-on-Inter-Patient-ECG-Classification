@@ -25,10 +25,10 @@ def plot_mitbih_context(runs: pd.DataFrame, output: Path):
         ["mean", "std"]
     ).reset_index()
     fig, ax = plt.subplots(figsize=(7.2, 4.6))
-    markers = ["o", "s", "^", "D", "v", "P"]
-    for marker, ((protocol, model, variant), group) in zip(
-        markers, grouped.groupby(["protocol", "model", "variant"])
-    ):
+    markers = ["o", "s", "^", "D", "v", "P", "X"]
+    groups = list(grouped.groupby(["protocol", "model", "variant"]))
+    for index, ((protocol, model, variant), group) in enumerate(groups):
+        marker = markers[index % len(markers)]
         group = group.sort_values("window_s")
         ax.errorbar(
             group["window_s"], group["mean"], yerr=group["std"].fillna(0),
