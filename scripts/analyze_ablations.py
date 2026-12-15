@@ -1,7 +1,7 @@
 """Paired patient-clustered tests for the registered hybrid ablations."""
 from __future__ import annotations
 
-import itertools
+import argparse
 from pathlib import Path
 
 import numpy as np
@@ -36,7 +36,11 @@ def load_predictions(path: Path):
 
 
 def main():
-    root = Path("results")
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--results", default="results")
+    parser.add_argument("--resamples", type=int, default=2000)
+    args = parser.parse_args()
+    root = Path(args.results)
     run_file = root / "runs.csv"
     if not run_file.is_file():
         raise FileNotFoundError("No runs.csv ledger exists.")
@@ -86,7 +90,7 @@ def main():
                 ablation["y_pred"],
                 full["subject_groups"],
                 labels=(0, 1, 2, 3),
-                n_resamples=2000,
+                n_resamples=args.resamples,
                 confidence=0.95,
                 seed=int(seed) + sum(ord(char) for char in variant),
             )
