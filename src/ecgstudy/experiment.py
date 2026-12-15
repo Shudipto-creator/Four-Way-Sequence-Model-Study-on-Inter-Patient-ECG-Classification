@@ -82,7 +82,7 @@ def run_mitbih_condition(
     model = build_model(model_name, config, readout_mode="center_plus_global", variant=variant)
     if (
         model_name.lower().replace("-", "_") in {"mamba", "bimamba", "hybrid", "gated_hybrid", "mamba_attention"}
-        and model.mamba_impl != "kernel"
+        and model.mamba_impl == "fallback"
         and not bool(config["model"].get("allow_slow_fallback_training", False))
     ):
         raise RuntimeError(
