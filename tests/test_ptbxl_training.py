@@ -48,3 +48,7 @@ def test_ptbxl_checkpoint_selection_uses_validation_macro_auroc():
     assert fit["best_val_macro_auroc"] == pytest.approx(0.91)
     assert len(fit["history"]) == 3
     assert "epoch_time_s" in fit["history"][0]
+    assert "train_samples" in fit["history"][0]
+    assert "train_throughput_sps" in fit["history"][0]
+    assert fit["mean_samples_per_epoch"] > 0
+    assert fit["mean_train_throughput_sps"] > 0
