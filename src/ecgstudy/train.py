@@ -1,6 +1,7 @@
 """Shared training loop with validation-only checkpoint selection."""
 from __future__ import annotations
 import copy
+import itertools
 import math
 import time
 from pathlib import Path
@@ -51,8 +52,11 @@ class Trainer:
         self.optimizer = torch.optim.AdamW(
             self.model.parameters(), lr=learning_rate, weight_decay=weight_decay
         )
+        self.class_weights = (
+            class_weights.to(self.device) if class_weights is not None else None
+        )
         self.criterion = nn.CrossEntropyLoss(
-            weight=class_weights.to(self.device) if class_weights is not None else None
+            weight=self.class_weights, reduction="sum"
         )
         self.gradient_clip = float(gradient_clip)
         self.accumulation_steps = max(1, int(accumulation_steps))
@@ -84,7 +88,8 @@ class Trainer:
     @torch.no_grad()
     def _validate(self, loader) -> tuple[float, float]:
         self.model.eval()
-        losses, targets, predictions = [], [], []
+        loss_numerator, loss_denominator = 0.0, 0.0
+        targets, predictions = [], []
         for batch in loader:
             x, y, center = _unpack_batch(batch)
             x = x.to(self.device, non_blocking=True)
@@ -93,15 +98,20 @@ class Trainer:
                 center = center.to(self.device, non_blocking=True)
             with self._autocast():
                 logits = self.model(x, center_sample=center)
-                loss = self.criterion(logits.float(), y)
-            losses.append(float(loss.item()))
+                loss_sum = self.criterion(logits.float(), y)
+            loss_numerator += float(loss_sum.item())
+            denominator = (
+                float(self.class_weights[y].sum().item())
+                if self.class_weights is not None else float(y.numel())
+            )
+            loss_denominator += denominator
             targets.append(y.cpu().numpy())
             predictions.append(logits.argmax(dim=-1).cpu().numpy())
         y_true = np.concatenate(targets)
         y_pred = np.concatenate(predictions)
         class_ids = [AAMI_CLASSES.index(name) for name in AAMI_MACRO_CLASSES]
         score = f1_score(y_true, y_pred, labels=class_ids, average="macro", zero_division=0)
-        return float(np.mean(losses)), float(score)
+        return loss_numerator / max(loss_denominator, 1e-12), float(score)
 
     def fit(
         self, train_loader, validation_loader, epochs: int = 60,
@@ -133,37 +143,43 @@ class Trainer:
                 sampler.set_epoch(epoch)
             self.model.train()
             self.optimizer.zero_grad(set_to_none=True)
-            loss_sum, samples_seen = 0.0, 0
-            batches = len(train_loader)
-            for batch_index, batch in enumerate(train_loader):
-                x, y, center = _unpack_batch(batch)
-                x = x.to(self.device, non_blocking=True)
-                y = y.to(self.device, non_blocking=True)
-                if center is not None:
-                    center = center.to(self.device, non_blocking=True)
-                group_start = (batch_index // self.accumulation_steps) * self.accumulation_steps
+            loss_numerator, loss_denominator = 0.0, 0.0
+            iterator = iter(train_loader)
+            for group_start in range(0, batches, self.accumulation_steps):
                 group_size = min(self.accumulation_steps, batches - group_start)
-                with self._autocast():
-                    logits = self.model(x, center_sample=center)
-                    loss = self.criterion(logits.float(), y)
-                    scaled_loss = loss / group_size
-                self.scaler.scale(scaled_loss).backward()
-                is_step = ((batch_index + 1) % self.accumulation_steps == 0) or (batch_index + 1 == batches)
-                if is_step:
-                    self.scaler.unscale_(self.optimizer)
-                    torch.nn.utils.clip_grad_norm_(self.model.parameters(), self.gradient_clip)
-                    self.scaler.step(self.optimizer)
-                    self.scaler.update()
-                    self.optimizer.zero_grad(set_to_none=True)
-                    scheduler.step()
-                batch_size = int(y.shape[0])
-                loss_sum += float(loss.item()) * batch_size
-                samples_seen += batch_size
+                group = list(itertools.islice(iterator, group_size))
+                if not group:
+                    break
+                group_targets = torch.cat([item[1].reshape(-1) for item in group]).to(self.device)
+                normalizer = (
+                    self.class_weights[group_targets].sum()
+                    if self.class_weights is not None
+                    else torch.tensor(float(group_targets.numel()), device=self.device)
+                )
+                for batch in group:
+                    x, y, center = _unpack_batch(batch)
+                    x = x.to(self.device, non_blocking=True)
+                    y = y.to(self.device, non_blocking=True)
+                    if center is not None:
+                        center = center.to(self.device, non_blocking=True)
+                    with self._autocast():
+                        logits = self.model(x, center_sample=center)
+                        loss_sum = self.criterion(logits.float(), y)
+                        scaled_loss = loss_sum / normalizer
+                    self.scaler.scale(scaled_loss).backward()
+                    loss_numerator += float(loss_sum.item())
+                self.scaler.unscale_(self.optimizer)
+                torch.nn.utils.clip_grad_norm_(self.model.parameters(), self.gradient_clip)
+                self.scaler.step(self.optimizer)
+                self.scaler.update()
+                self.optimizer.zero_grad(set_to_none=True)
+                scheduler.step()
+                loss_denominator += float(normalizer.item())
             val_loss, val_f1 = self._validate(validation_loader)
             epoch_time = time.perf_counter() - epoch_start
             epoch_times.append(epoch_time)
             row = {
-                "epoch": epoch + 1, "train_loss": loss_sum / max(1, samples_seen),
+                "epoch": epoch + 1, "train_loss": loss_numerator / max(loss_denominator, 1e-12),
                 "val_loss": val_loss, "val_macro_f1": val_f1,
                 "learning_rate": self.optimizer.param_groups[0]["lr"],
                 "epoch_time_s": epoch_time,
