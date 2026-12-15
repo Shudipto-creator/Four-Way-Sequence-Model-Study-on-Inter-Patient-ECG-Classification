@@ -77,8 +77,17 @@ def run_mitbih_condition(
     checkpoint_path = Path(config["paths"]["checkpoints"]) / f"{run_id}.pt"
     results_dir = Path(config["paths"]["results"])
     init_result_ledgers(results_dir)
+    lr_file = Path("configs/learning_rates.json")
+    if not lr_file.exists():
+        raise FileNotFoundError("Learning rates have not been selected. Run scripts/select_learning_rates.py first.")
+    import json
+    selected_lrs = json.loads(lr_file.read_text(encoding="utf-8"))
+    lr_key = model_name.lower().replace("-", "_")
+    if lr_key not in selected_lrs.get("models", {}):
+        raise KeyError(f"No validation-selected learning rate for model {lr_key!r}")
+    selected_lr = float(selected_lrs["models"][lr_key]["learning_rate"])
     trainer = Trainer(
-        model, learning_rate=float(train_cfg["learning_rate_grid"][1]),
+        model, learning_rate=selected_lr,
         weight_decay=float(train_cfg["weight_decay"]), class_weights=class_weights,
         gradient_clip=float(train_cfg["gradient_clip_norm"]),
         accumulation_steps=max(1, int(np.ceil(effective_batch / batch_size))),
@@ -99,7 +108,7 @@ def run_mitbih_condition(
         "protocol": protocol, "dataset": "MIT-BIH", "task": "AAMI beat classification",
         "model": model.model_name, "variant": variant, "window_s": window_seconds,
         "length_samples": length_samples, "tokens": int(np.ceil(length_samples / patch)),
-        "patch": patch, "seed": seed, "lr": float(train_cfg["learning_rate_grid"][1]),
+        "patch": patch, "seed": seed, "lr": selected_lr,
         "effective_batch": effective_batch, "params": count_parameters(model),
         "epochs_run": trained["epochs_run"], "best_epoch": trained["best_epoch"],
         "val_macro_f1": trained["best_val_macro_f1"],
