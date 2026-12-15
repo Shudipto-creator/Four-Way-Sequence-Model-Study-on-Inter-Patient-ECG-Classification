@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import json
 from pathlib import Path
+import math
 from torch.utils.data import DataLoader
 from ecgstudy.data.datasets import EpochCappedSampler, MITBIHWindowDataset
 from ecgstudy.data.labels import AAMI_CLASSES
@@ -65,6 +66,9 @@ def main():
                 model, learning_rate=float(learning_rate),
                 weight_decay=float(train_cfg["weight_decay"]), class_weights=weights,
                 gradient_clip=float(train_cfg["gradient_clip_norm"]),
+                accumulation_steps=max(
+                    1, math.ceil(int(train_cfg["effective_batch_size"]) / batch)
+                ),
                 warmup_fraction=float(train_cfg["warmup_fraction"]),
                 precision=str(train_cfg.get("mixed_precision", "auto")),
             )
