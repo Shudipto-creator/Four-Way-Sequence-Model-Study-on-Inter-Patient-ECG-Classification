@@ -82,6 +82,9 @@ Run the steps in order. A failing gate is a stop condition, not a reason to skip
 python -m compileall -q src scripts tests
 pytest -q
 
+# 1a. Safely upgrade result ledgers from earlier project revisions
+python scripts/migrate_result_ledgers.py --config configs/base.yaml
+
 # 2. Check exact parameter matching
 python scripts/check_parameter_match.py
 
