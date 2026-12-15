@@ -101,6 +101,7 @@ class PTBXLTrainer:
         start = time.perf_counter()
         history = []
         epoch_times = []
+        samples_per_epoch = []
 
         for epoch in range(epochs):
             epoch_start = time.perf_counter()
