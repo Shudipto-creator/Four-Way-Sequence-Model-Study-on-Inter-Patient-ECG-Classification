@@ -10,7 +10,9 @@ def evaluate_probe(model, loader, device: str | torch.device = "auto") -> dict:
         device = "cuda" if torch.cuda.is_available() else "cpu"
     device = torch.device(device)
     model.to(device).eval()
-    y_true, y_pred, subject_groups, key_records, key_samples = [], [], [], [], []
+    y_true, y_pred = [], []
+    subject_groups, filler_subject_groups = [], []
+    key_records, key_samples = [], []
     for x, y, metadata in loader:
         x = x.to(device)
         center = metadata["center_sample"].to(device)
@@ -18,6 +20,9 @@ def evaluate_probe(model, loader, device: str | torch.device = "auto") -> dict:
         y_true.extend(y.numpy().tolist())
         y_pred.extend(logits.argmax(dim=-1).cpu().numpy().tolist())
         subject_groups.extend([str(value) for value in metadata["key_subject_group"]])
+        filler_subject_groups.extend([
+            str(value) for value in metadata["filler_subject_group"]
+        ])
         key_records.extend(metadata["key_record"].cpu().numpy().astype(int).tolist())
         key_samples.extend(metadata["key_sample"].cpu().numpy().astype(int).tolist())
     return {
@@ -26,6 +31,8 @@ def evaluate_probe(model, loader, device: str | torch.device = "auto") -> dict:
         "y_true": np.asarray(y_true, dtype=np.int64),
         "y_pred": np.asarray(y_pred, dtype=np.int64),
         "subject_groups": np.asarray(subject_groups, dtype=str),
+        "key_subject_groups": np.asarray(subject_groups, dtype=str),
+        "filler_subject_groups": np.asarray(filler_subject_groups, dtype=str),
         "key_records": np.asarray(key_records, dtype=np.int64),
         "key_samples": np.asarray(key_samples, dtype=np.int64),
     }
@@ -61,4 +68,72 @@ def bootstrap_accuracy_interval(
         scores[i] = np.mean(y_true[selected] == y_pred[selected])
     alpha = 1.0 - confidence
     low, high = np.quantile(scores, [alpha / 2, 1 - alpha / 2])
+    return float(low), float(high)
+
+
+
+def bootstrap_accuracy_interval_multiway(
+    y_true,
+    y_pred,
+    key_groups,
+    filler_groups,
+    n_resamples: int = 2000,
+    confidence: float = 0.95,
+    seed: int = 0,
+) -> tuple[float, float]:
+    """Two way pigeonhole bootstrap over KEY patients and filler donor patients."""
+    y_true = np.asarray(y_true, dtype=np.int64)
+    y_pred = np.asarray(y_pred, dtype=np.int64)
+    key_groups = np.asarray(key_groups, dtype=str)
+    filler_groups = np.asarray(filler_groups, dtype=str)
+    if (
+        y_true.ndim != 1
+        or y_pred.shape != y_true.shape
+        or key_groups.shape != y_true.shape
+        or filler_groups.shape != y_true.shape
+    ):
+        raise ValueError("Targets, predictions, and both patient group arrays must align")
+    if y_true.size == 0:
+        raise ValueError("Cannot bootstrap an empty probe result")
+    key_values, key_inverse = np.unique(key_groups, return_inverse=True)
+    filler_values, filler_inverse = np.unique(filler_groups, return_inverse=True)
+    if key_values.size < 2 or filler_values.size < 2:
+        raise ValueError("At least two KEY patients and two filler donor patients are required")
+    if np.any(key_groups == filler_groups):
+        raise ValueError("KEY and filler patients must be distinct for every sequence")
+    if n_resamples < 1 or not 0.0 < confidence < 1.0:
+        raise ValueError("Require positive resamples and confidence strictly between 0 and 1")
+
+    rng = np.random.default_rng(seed)
+    correct = (y_true == y_pred).astype(np.float64)
+    scores = np.empty(n_resamples, dtype=np.float64)
+    for iteration in range(n_resamples):
+        denominator = 0.0
+        attempts = 0
+        while denominator <= 0 and attempts < 100:
+            sampled_keys = rng.choice(
+                key_values.size, size=key_values.size, replace=True
+            )
+            sampled_fillers = rng.choice(
+                filler_values.size, size=filler_values.size, replace=True
+            )
+            key_counts = np.bincount(sampled_keys, minlength=key_values.size)
+            filler_counts = np.bincount(
+                sampled_fillers, minlength=filler_values.size
+            )
+            weights = (
+                key_counts[key_inverse].astype(np.float64)
+                * filler_counts[filler_inverse].astype(np.float64)
+            )
+            denominator = float(weights.sum())
+            attempts += 1
+        if denominator <= 0:
+            raise RuntimeError(
+                "Two way bootstrap repeatedly sampled no observed KEY/filler pairs. "
+                "Check the donor assignment design."
+            )
+        scores[iteration] = float(np.sum(weights * correct) / denominator)
+
+    alpha = 1.0 - confidence
+    low, high = np.quantile(scores, [alpha / 2.0, 1.0 - alpha / 2.0])
     return float(low), float(high)
