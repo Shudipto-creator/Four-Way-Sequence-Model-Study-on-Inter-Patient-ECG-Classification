@@ -142,11 +142,12 @@ def main():
         "train_ecg_ids": datasets["train"].ecg_ids.tolist(),
         "validation_ecg_ids": datasets["validation"].ecg_ids.tolist(),
         "test_ecg_ids": datasets["test"].ecg_ids.tolist(),
-        "training": fit,
+        "training": {**fit, "thresholds": fit["thresholds"].tolist()},
         "hardware": hardware,
         "checkpoint": str(checkpoint),
         "history": str(history_path),
         "predictions": str(prediction_path),
+        "test_metrics": test_metrics,
     })
 
     length_samples = 1000 if args.sampling_rate == 100 else 5000
