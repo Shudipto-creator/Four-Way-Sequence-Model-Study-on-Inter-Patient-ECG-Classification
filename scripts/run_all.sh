@@ -176,8 +176,11 @@ if [[ "$TIER" != "C" ]]; then
 fi
 python scripts/statistical_analysis.py --results "$RESULTS_ROOT"
 python scripts/analyze_ablations.py --results "$RESULTS_ROOT"
+python scripts/analyze_probe.py --results "$RESULTS_ROOT"
+python scripts/evaluate_hypotheses.py --results "$RESULTS_ROOT"
+python scripts/make_interpretability.py --config "$CONFIG" --results "$RESULTS_ROOT"
 python scripts/make_tables.py --results "$RESULTS_ROOT" --config "$CONFIG"
-python scripts/make_figures.py --results "$RESULTS_ROOT"
+python scripts/make_figures.py --results "$RESULTS_ROOT" --config "$CONFIG"
 
 echo "Experiment matrix completed for tier $TIER."
 echo "Review the generated artifacts before writing any result claims."
