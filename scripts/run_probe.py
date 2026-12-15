@@ -182,6 +182,7 @@ def main():
     )
     metadata_path = results_root / "metadata" / f"{run_id}.json"
     checkpoint_payload = None
+    previous_metadata = None
     if checkpoint_path.is_file() and metadata_path.is_file():
         import json
         previous_metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
@@ -204,7 +205,10 @@ def main():
                 f"{checkpoint_path.name}."
             )
 
-    history = []
+    history = (
+        previous_metadata.get("history", [])
+        if previous_metadata is not None else []
+    )
     if checkpoint_payload is None:
         optimizer = torch.optim.AdamW(
             model.parameters(), lr=5e-4, weight_decay=0.01
@@ -256,6 +260,7 @@ def main():
             "config_sha256": config_hash,
             "variant": args.variant,
             "mamba_impl": effective_mamba_impl,
+            "history": history,
         }
         checkpoint_path.parent.mkdir(parents=True, exist_ok=True)
         torch.save(checkpoint_payload, checkpoint_path)
