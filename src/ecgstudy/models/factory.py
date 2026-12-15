@@ -51,7 +51,7 @@ def build_model(
             int(args.get("d_state", 16)), int(args.get("d_conv", 4)),
             float(args.get("expand", 2.0)), dropout,
             str(args.get("implementation", "auto")),
-            bool(cfg.get("bidirectional", True)),
+            bool(args.get("bidirectional", cfg.get("bidirectional", True))),
         )
         model_name = "Mamba"
     elif key in {"hybrid", "gated_hybrid", "mamba_attention"}:
@@ -64,6 +64,7 @@ def build_model(
             int(args.get("local_radius", 16)), int(args.get("summary_tokens", 32)),
             str(args.get("summary_pool", "mean")), str(args.get("gate", "per_channel")),
             dropout, str(args.get("implementation", "auto")), variant,
+            bool(args.get("bidirectional_mamba", True)),
         )
         model_name = f"Hybrid-{variant}"
     else:
