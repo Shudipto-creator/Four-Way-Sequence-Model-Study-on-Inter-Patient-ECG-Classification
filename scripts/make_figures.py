@@ -74,6 +74,8 @@ def plot_ptbxl_resolution(runs: pd.DataFrame, output: Path):
 
 def plot_efficiency(efficiency: pd.DataFrame, output: Path):
     subset = efficiency.loc[efficiency["mode"] == "synthetic"].copy()
+    if "status" in subset.columns:
+        subset = subset.loc[subset["status"] == "completed"]
     valid_oom = ~subset["oom"].astype(str).str.lower().isin(["true", "1"])
     subset = subset.loc[valid_oom].dropna(
         subset=["latency_ms_median", "peak_mem_mb"]
