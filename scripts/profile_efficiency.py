@@ -12,7 +12,7 @@ from ecgstudy.utils import append_csv_row, get_hardware_info, load_yaml
 COLUMNS = [
     "model", "attn_backend", "mode", "length_samples", "tokens", "batch",
     "latency_ms_median", "latency_ms_iqr", "peak_mem_mb", "oom",
-    "mamba_impl", "gpu", "timestamp", "git_commit",
+    "status", "skip_reason", "mamba_impl", "gpu", "timestamp", "git_commit",
 ]
 
 def append_result(root: Path, model, mode: str, row: dict):
@@ -73,17 +73,29 @@ def main():
             for batch_size in args.batches:
                 loader = DataLoader(dataset, batch_size=batch_size, shuffle=False)
                 x, _y, _metadata = next(iter(loader))
-                try:
-                    measured = measure_inference(
-                        model, x, warmup=args.warmup, runs=args.runs, device=device
-                    )
-                except torch.cuda.OutOfMemoryError:
-                    if device.type == "cuda":
-                        torch.cuda.empty_cache()
+                tokens = int((x.shape[-1] + model.stem.patch_size - 1) // model.stem.patch_size)
+                uses_reference_scan = getattr(model, "mamba_impl", "not_applicable") == "fallback"
+                if uses_reference_scan and (device.type != "cuda" or batch_size > 1 or tokens > 64):
                     measured = {
                         "latency_ms_median": float("nan"), "latency_ms_iqr": float("nan"),
-                        "peak_mem_mb": float("nan"), "oom": True,
+                        "peak_mem_mb": float("nan"), "oom": False, "status": "skipped",
+                        "skip_reason": "pure-PyTorch Mamba scan is not suitable for this benchmark scale/device",
                     }
+                else:
+                    try:
+                        measured = measure_inference(
+                            model, x, warmup=args.warmup, runs=args.runs, device=device
+                        )
+                        measured["status"] = "completed"
+                        measured["skip_reason"] = ""
+                    except torch.cuda.OutOfMemoryError:
+                        if device.type == "cuda":
+                            torch.cuda.empty_cache()
+                        measured = {
+                            "latency_ms_median": float("nan"), "latency_ms_iqr": float("nan"),
+                            "peak_mem_mb": float("nan"), "oom": True, "status": "oom",
+                            "skip_reason": "",
+                        }
                 row = {
                     **measured, "length_samples": int(x.shape[-1]),
                     "tokens": int((x.shape[-1] + model.stem.patch_size - 1) // model.stem.patch_size),
