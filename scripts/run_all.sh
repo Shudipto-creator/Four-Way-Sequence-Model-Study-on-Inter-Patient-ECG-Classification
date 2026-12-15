@@ -90,6 +90,7 @@ python scripts/profile_efficiency.py --config "$CONFIG" --mode synthetic --model
 for MODEL in mamba transformer hybrid bilstm; do
   python scripts/run_probe.py --config "$CONFIG" --model "$MODEL" --distances "\${PROBE_DISTANCES[@]}"
 done
+python scripts/run_ablations.py --config "$CONFIG" --window 3 --seeds "${SEEDS[@]}"
 python scripts/statistical_analysis.py
 python scripts/make_tables.py
 python scripts/make_figures.py
