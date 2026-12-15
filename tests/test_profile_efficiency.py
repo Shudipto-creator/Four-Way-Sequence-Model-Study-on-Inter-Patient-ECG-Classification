@@ -41,7 +41,9 @@ def test_reference_mamba_is_not_misreported_as_a_large_scale_gpu_benchmark():
 
 
 
-def test_efficiency_schema_is_shared_with_result_ledger():
-    from ecgstudy.utils import EFFICIENCY_COLUMNS
-    from scripts.profile_efficiency import COLUMNS
-    assert COLUMNS == EFFICIENCY_COLUMNS
+def test_efficiency_script_uses_the_central_result_schema():
+    from pathlib import Path
+    source = Path("scripts/profile_efficiency.py").read_text(encoding="utf-8")
+    assert "EFFICIENCY_COLUMNS" in source
+    assert "COLUMNS = EFFICIENCY_COLUMNS" in source
+    assert "init_result_ledgers(root)" in source
