@@ -56,7 +56,6 @@ def main():
         print(f"Skipping completed probe run {run_id}")
         return
     datasets = {
-    datasets = {
         "train": {
             distance: RecallProbeDataset(
                 index, signals, "train", distance, args.examples_per_key, args.seed + distance
@@ -101,7 +100,10 @@ def main():
     model = build_model(
         args.model, model_config, num_classes=2, readout_mode="query", variant=args.variant
     )
-    if args.model in {"mamba", "hybrid"} and max(args.test_distances) > 8 and model.mamba_impl == "fallback":
+    requires_mamba = args.model == "mamba" or (
+        args.model == "hybrid" and args.variant != "attention_only"
+    )
+    if requires_mamba and max(args.test_distances) > 8 and model.mamba_impl == "fallback":
         raise RuntimeError(
             "The long-range Mamba probe requires the official CUDA selective-scan kernel. "
             "The pure-PyTorch fallback is for unit tests and small synthetic checks only."
@@ -162,7 +164,7 @@ def main():
             n_resamples=2000, seed=args.seed
         )
         rows.append({
-            "model": model.model_name, "variant": "full", "protocol": protocol,
+            "model": model.model_name, "variant": args.variant, "protocol": protocol,
             "d_beats": distance, "seed": args.seed, "n_test": result["n_test"],
             "accuracy": result["accuracy"], "ci_low": low, "ci_high": high,
             "trained_max_d": max(args.train_distances),
