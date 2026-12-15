@@ -35,3 +35,38 @@ def test_result_ledger_rejects_unknown_fields_and_schema_drift(tmp_path):
         )
     with pytest.raises(ValueError, match="schema mismatch"):
         append_csv_row(runs, {"run_id": "run_003"}, ["run_id"])
+
+
+
+def test_result_ledger_schema_upgrade_preserves_data_and_creates_backup(tmp_path):
+    runs = tmp_path / "runs.csv"
+    with runs.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=["run_id", "model", "f1_S"])
+        writer.writeheader()
+        writer.writerow({"run_id": "legacy_01", "model": "BiLSTM", "f1_S": "0.75"})
+
+    init_result_ledgers(tmp_path)
+
+    backup = tmp_path / "runs.csv.pre_schema_migration.bak"
+    assert backup.is_file()
+    with runs.open("r", encoding="utf-8", newline="") as handle:
+        reader = csv.DictReader(handle)
+        rows = list(reader)
+        assert reader.fieldnames == RUN_COLUMNS
+    assert rows[0]["run_id"] == "legacy_01"
+    assert rows[0]["model"] == "BiLSTM"
+    assert rows[0]["f1_S"] == "0.75"
+    assert rows[0]["prec_N"] == ""
+    assert rows[0]["train_throughput_sps"] == ""
+
+
+def test_result_ledger_migration_refuses_unknown_columns_without_changing_source(tmp_path):
+    runs = tmp_path / "runs.csv"
+    original = "run_id,unrecognized\\nlegacy_01,keep_me\\n"
+    runs.write_text(original, encoding="utf-8")
+
+    with pytest.raises(ValueError, match="unrecognized columns"):
+        init_result_ledgers(tmp_path)
+
+    assert runs.read_text(encoding="utf-8") == original
+    assert not (tmp_path / "runs.csv.pre_schema_migration.bak").exists()
