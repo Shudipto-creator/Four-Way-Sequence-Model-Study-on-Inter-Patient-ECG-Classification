@@ -28,7 +28,7 @@ Never mix rows from these protocols in one result table. The strict protocol is 
 
 - A fixed validation list is committed before training.
 - Patient identity and recording identity are checked separately.
-- Each synthetic recall sequence uses a KEY beat from one subject and N-only filler beats from a different subject. Filler annotations are not reused within a distance-specific dataset. Probe confidence intervals resample both patient sources.
+- Each synthetic recall sequence uses a KEY beat from one subject and N-only filler beats from a different subject. Filler annotations are distinct within each sequence, but may be reused across sequences. Probe confidence intervals resample both patient sources.
 - Continuous records are filtered before beat windows are extracted.
 - The MLII lead is selected by signal name, not channel index.
 - Per-record normalization is explicit and documented as a limitation.
