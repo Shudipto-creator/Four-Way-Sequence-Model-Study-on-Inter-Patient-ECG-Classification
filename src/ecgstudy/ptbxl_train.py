@@ -81,7 +81,9 @@ class PTBXLTrainer:
         best_thresholds = None
         start = time.perf_counter()
         history = []
+        epoch_times = []
         for epoch in range(epochs):
+            epoch_start = time.perf_counter()
             self.model.train()
             self.optimizer.zero_grad(set_to_none=True)
             total, count = 0.0, 0
@@ -118,7 +120,9 @@ class PTBXLTrainer:
                 "val_loss": raw_val["loss"], "val_macro_f1": score,
                 "val_macro_auroc": raw_val["macro_auroc"],
                 "learning_rate": self.optimizer.param_groups[0]["lr"],
+                "epoch_time_s": time.perf_counter() - epoch_start,
             })
+            epoch_times.append(history[-1]["epoch_time_s"])
             if score > best:
                 best, best_epoch, stale = score, epoch + 1, 0
                 best_state = copy.deepcopy(self.model.state_dict())
@@ -143,5 +147,6 @@ class PTBXLTrainer:
             "history": history, "best_epoch": best_epoch,
             "best_val_macro_f1": best, "thresholds": best_thresholds,
             "epochs_run": len(history), "train_time_s": time.perf_counter() - start,
+            "mean_epoch_time_s": float(np.mean(epoch_times)) if epoch_times else float("nan"),
             "precision_mode": self.precision_mode,
         }
