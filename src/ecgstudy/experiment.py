@@ -210,6 +210,7 @@ def run_mitbih_condition(
         "support_Q": metrics["support"]["Q"],
         "test_auroc": "", "train_time_s": trained["train_time_s"],
         "epoch_time_s": trained["mean_epoch_time_s"],
+        "train_epoch_time_s": trained["mean_train_epoch_time_s"],
         "train_samples_per_epoch": trained["mean_samples_per_epoch"],
         "train_throughput_sps": trained["mean_train_throughput_sps"],
         "gpu": hardware["gpu"],
