@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 from pathlib import Path
 
 import matplotlib.pyplot as plt
@@ -10,9 +11,8 @@ import pandas as pd
 import torch
 
 from ecgstudy.data.datasets import MITBIHWindowDataset
-from ecgstudy.data.windows import extract_centered_window
 from ecgstudy.models.factory import build_model
-from ecgstudy.utils import get_hardware_info, load_yaml
+from ecgstudy.utils import load_yaml
 
 
 LABELS = ("N", "S", "V", "F", "Q")
@@ -88,19 +88,29 @@ def load_model_for_run(
     checkpoints_root: Path,
     device: torch.device,
 ):
-    model = build_model(family, config)
     checkpoint = checkpoints_root / f"{row['run_id']}.pt"
+    metadata_path = Path(config["paths"]["results"]) / "metadata" / f"{row['run_id']}.json"
     if not checkpoint.is_file():
         raise FileNotFoundError(f"Checkpoint missing for {row['run_id']}: {checkpoint}")
+    if not metadata_path.is_file():
+        raise FileNotFoundError(f"Run metadata is missing for {row['run_id']}: {metadata_path}")
+    metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+    if metadata.get("run_id") != row["run_id"]:
+        raise ValueError(f"Run metadata identity mismatch for {row['run_id']}")
+    run_config = metadata.get("config", config)
+    if metadata.get("config_sha256") != row.get("config_sha256"):
+        raise ValueError(f"Run configuration fingerprint mismatch for {row['run_id']}")
+    run_config["paths"] = config["paths"]
+    model = build_model(family, run_config)
     payload = torch.load(checkpoint, map_location="cpu", weights_only=False)
     model.load_state_dict(payload["model_state_dict"])
     model.to(device).eval()
-    sampling_rate = int(config["data"]["mitbih"]["sampling_rate"])
+    sampling_rate = int(run_config["data"]["mitbih"]["sampling_rate"])
     index_path = (
-        Path(config["paths"]["processed_data"])
-        / f"mitbih_index_{config.get('protocol', 'strict_subject')}.csv"
+        Path(run_config["paths"]["processed_data"])
+        / f"mitbih_index_{run_config.get('protocol', 'strict_subject')}.csv"
     )
-    signal_dir = Path(config["paths"]["processed_data"]) / "signals"
+    signal_dir = Path(run_config["paths"]["processed_data"]) / "signals"
     dataset = MITBIHWindowDataset(
         index_path, signal_dir, "test", float(row["window_s"]), sampling_rate
     )
