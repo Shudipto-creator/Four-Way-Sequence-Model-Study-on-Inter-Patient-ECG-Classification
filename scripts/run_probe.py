@@ -100,15 +100,19 @@ def main():
         getattr(model, "mamba_impl", "not_applicable")
         if uses_mamba else "not_used"
     )
+    maximum_probe_tokens = (max(args.train_distances + args.test_distances) + 2) * int(
+        np.ceil(288 / int(config["model"].get("patch_size", 8)))
+    )
     if (
         uses_mamba
-        and max(args.test_distances) > 8
+        and maximum_probe_tokens > 64
         and effective_mamba_impl == "fallback"
     ):
         raise RuntimeError(
-            "The registered long-range Mamba probe requires the official CUDA "
-            "selective-scan kernel. The pure-PyTorch fallback is only for small "
-            "unit tests and short synthetic checks."
+            f"The registered probe creates {maximum_probe_tokens} tokens at its "
+            "largest distance. Mamba and Mamba based hybrid variants require the "
+            "official CUDA selective-scan kernel above 64 tokens. The pure-PyTorch "
+            "fallback is reserved for small unit tests and synthetic smoke checks."
         )
 
     distance_slug = "_".join(str(value) for value in args.train_distances)
