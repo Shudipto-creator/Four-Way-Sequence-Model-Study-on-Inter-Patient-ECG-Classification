@@ -38,3 +38,10 @@ def test_reference_mamba_is_not_misreported_as_a_large_scale_gpu_benchmark():
     )
     assert [row["status"] for row in rows] == ["skipped", "skipped"]
     assert all("pure-PyTorch" in row["skip_reason"] for row in rows)
+
+
+
+def test_efficiency_schema_is_shared_with_result_ledger():
+    from ecgstudy.utils import EFFICIENCY_COLUMNS
+    from scripts.profile_efficiency import COLUMNS
+    assert COLUMNS == EFFICIENCY_COLUMNS
