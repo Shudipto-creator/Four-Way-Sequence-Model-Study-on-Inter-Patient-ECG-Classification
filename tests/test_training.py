@@ -45,3 +45,24 @@ def test_accumulated_weighted_batches_match_one_effective_batch():
 
     for expected, actual in zip(model_full.parameters(), model_accumulated.parameters()):
         torch.testing.assert_close(actual, expected, rtol=1e-6, atol=1e-7)
+
+
+
+def test_training_history_reports_samples_and_throughput():
+    torch.manual_seed(45)
+    dataset = TensorDataset(
+        torch.randn(6, 3),
+        torch.tensor([0, 1, 2, 3, 4, 0], dtype=torch.long),
+        torch.zeros(6, 1),
+    )
+    loader = DataLoader(dataset, batch_size=2, shuffle=False)
+    model = TinyClassifier()
+    trainer = Trainer(
+        model, learning_rate=1e-3, device="cpu", precision="fp32",
+        accumulation_steps=2,
+    )
+    result = trainer.fit(loader, loader, epochs=1, patience=1)
+    assert result["mean_samples_per_epoch"] == 6
+    assert result["mean_train_throughput_sps"] > 0
+    assert result["history"][0]["train_samples"] == 6
+    assert result["history"][0]["train_throughput_sps"] > 0
