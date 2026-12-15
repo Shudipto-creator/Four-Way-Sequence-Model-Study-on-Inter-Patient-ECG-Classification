@@ -42,7 +42,7 @@ model:
     layers: 2
     hidden_per_direction: 144
   transformer:
-    layers: 3
+    layers: 4
     heads: 4
     ffn_multiplier: 4
     attention_backend: sdpa
@@ -50,11 +50,11 @@ model:
     layers: 4
     d_state: 16
     d_conv: 4
-    expand: 2
+    expand: 1.75
     implementation: auto
   hybrid:
-    layers: 2
-    mamba_expand: 2
+    layers: 3
+    mamba_expand: 1.5
     attention_dim: 64
     attention_heads: 4
     local_radius: 16
