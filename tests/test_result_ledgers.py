@@ -21,6 +21,8 @@ def test_result_ledgers_use_the_central_schemas(tmp_path):
     assert read_header(tmp_path / "runs.csv") == RUN_COLUMNS
     assert read_header(tmp_path / "efficiency.csv") == EFFICIENCY_COLUMNS
     assert read_header(tmp_path / "probe.csv") == PROBE_COLUMNS
+    assert {"prec_N", "rec_N", "prec_F", "rec_F", "support_Q",
+            "train_samples_per_epoch", "train_throughput_sps"}.issubset(RUN_COLUMNS)
 
 
 def test_result_ledger_rejects_unknown_fields_and_schema_drift(tmp_path):
