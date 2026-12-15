@@ -73,8 +73,11 @@ def run_mitbih_condition(
     )
     val_loader = DataLoader(val_ds, batch_size=batch_size, shuffle=False)
     test_loader = DataLoader(test_ds, batch_size=batch_size, shuffle=False)
+    epoch_normal_cap = int(data_cfg.get("epoch_cap_n", 20000))
     class_weights = inverse_frequency_weights(
-        train_ds.labels, len(AAMI_CLASSES), float(train_cfg.get("class_weight_clip", 20.0))
+        train_ds.labels, len(AAMI_CLASSES),
+        float(train_cfg.get("class_weight_clip", 20.0)),
+        normal_cap=epoch_normal_cap,
     )
     model = build_model(model_name, config, readout_mode="center_plus_global", variant=variant)
     model_cfg = config["model"]
@@ -144,7 +147,7 @@ def run_mitbih_condition(
         "precision_mode": trained["precision_mode"],
         "mamba_impl": getattr(model, "mamba_impl", "not_applicable"),
         "attn_impl": getattr(model, "attn_impl", "not_applicable"),
-        "epoch_cap_N": int(data_cfg.get("epoch_cap_n", 20000)),
+        "epoch_cap_N": epoch_normal_cap,
         "config_sha256": config_hash,
         "notes": "Test evaluated once after validation-only checkpoint selection.",
     }
