@@ -91,6 +91,7 @@ class RecallProbeDataset(Dataset):
             "distance_beats": self.distance,
             "key_record": int(key_record),
             "key_sample": int(key_sample),
+            "key_subject_group": self.record_to_subject[int(key_record)],
         }
         return x, y, metadata
 
