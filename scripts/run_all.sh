@@ -92,5 +92,6 @@ for MODEL in mamba transformer hybrid bilstm; do
 done
 python scripts/run_ablations.py --config "$CONFIG" --window 3 --seeds "${SEEDS[@]}"
 python scripts/statistical_analysis.py
+python scripts/analyze_ablations.py
 python scripts/make_tables.py
 python scripts/make_figures.py
