@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import random
+import shutil
 import subprocess
 import tempfile
 from datetime import datetime, timezone
@@ -159,8 +160,46 @@ def append_csv_row(
         writer.writerow({key: row.get(key, "") for key in columns})
 
 
+def _upgrade_ledger_schema(path: Path, columns: list[str]) -> None:
+    """Upgrade a compatible older ledger without discarding any stored values."""
+    if not path.is_file() or path.stat().st_size == 0:
+        with path.open("w", encoding="utf-8", newline="") as handle:
+            csv.writer(handle).writerow(columns)
+        return
+
+    with path.open("r", encoding="utf-8", newline="") as handle:
+        reader = csv.DictReader(handle)
+        old_columns = reader.fieldnames or []
+        rows = list(reader)
+
+    if len(old_columns) != len(set(old_columns)):
+        raise ValueError(f"Duplicate CSV column names in {path}: {old_columns}")
+    unknown = set(old_columns) - set(columns)
+    if unknown:
+        raise ValueError(
+            f"Cannot migrate {path}; it contains unrecognized columns: {sorted(unknown)}. "
+            "Preserve the file and resolve the schema manually."
+        )
+    if old_columns == columns:
+        return
+
+    backup = path.with_name(path.name + ".pre_schema_migration.bak")
+    if not backup.exists():
+        shutil.copy2(path, backup)
+
+    with tempfile.NamedTemporaryFile(
+        "w", encoding="utf-8", newline="", dir=path.parent, delete=False
+    ) as handle:
+        writer = csv.DictWriter(handle, fieldnames=columns, extrasaction="raise")
+        writer.writeheader()
+        for row in rows:
+            writer.writerow({key: row.get(key, "") for key in columns})
+        temporary = Path(handle.name)
+    temporary.replace(path)
+
+
 def init_result_ledgers(results_dir: str | Path) -> None:
-    """Create header-only ledgers. Headers are not experimental evidence."""
+    """Create or safely upgrade result CSVs. Empty headers are not evidence."""
     root = Path(results_dir)
     root.mkdir(parents=True, exist_ok=True)
     ledgers = {
@@ -169,10 +208,7 @@ def init_result_ledgers(results_dir: str | Path) -> None:
         "probe.csv": PROBE_COLUMNS,
     }
     for filename, columns in ledgers.items():
-        path = root / filename
-        if not path.exists():
-            with path.open("w", encoding="utf-8", newline="") as handle:
-                csv.writer(handle).writerow(columns)
+        _upgrade_ledger_schema(root / filename, columns)
 
 
 def load_config_with_overrides(
