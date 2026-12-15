@@ -32,7 +32,7 @@ class SelectiveSSM(nn.Module):
         self.skip = nn.Parameter(torch.ones(self.d_inner))
         self.output_projection = nn.Linear(self.d_inner, d_model)
 
-    def forward(self, x):
+    def forward(self, x, return_aux: bool = False):
         batch, length, _ = x.shape
         x_branch, z = self.input_projection(x).chunk(2, dim=-1)
         convolved = self.conv(x_branch.transpose(1, 2))[..., :length].transpose(1, 2)
@@ -58,7 +58,10 @@ class SelectiveSSM(nn.Module):
             outputs.append(y_step)
         y = torch.stack(outputs, dim=1)
         y = y * F.silu(z)
-        return self.output_projection(y)
+        output = self.output_projection(y)
+        if return_aux:
+            return output, {"delta": delta.detach()}
+        return output
 
 class OfficialMambaMixer(nn.Module):
     """Thin adapter for the optional official mamba-ssm CUDA implementation."""
@@ -66,8 +69,35 @@ class OfficialMambaMixer(nn.Module):
         super().__init__()
         from mamba_ssm import Mamba
         self.layer = Mamba(d_model=d_model, d_state=d_state, d_conv=d_conv, expand=expand)
-    def forward(self, x):
-        return self.layer(x)
+    def estimate_delta(self, x):
+        """Reconstruct the input dependent delta used by the classic Mamba block."""
+        layer = self.layer
+        required = ("in_proj", "conv1d", "x_proj", "dt_proj", "dt_rank", "d_state", "d_inner")
+        if not all(hasattr(layer, name) for name in required):
+            return None
+        batch, length, _ = x.shape
+        xz = layer.in_proj(x)
+        x_branch, _z = xz.chunk(2, dim=-1)
+        x_branch = layer.conv1d(x_branch.transpose(1, 2))[..., :length]
+        x_branch = F.silu(x_branch).transpose(1, 2)
+        projected = layer.x_proj(x_branch.reshape(batch * length, -1))
+        dt_raw, _b, _c = torch.split(
+            projected, [layer.dt_rank, layer.d_state, layer.d_state], dim=-1
+        )
+        delta = F.linear(dt_raw, layer.dt_proj.weight)
+        if layer.dt_proj.bias is not None:
+            delta = delta + layer.dt_proj.bias
+        return F.softplus(delta.reshape(batch, length, layer.d_inner)).detach()
+
+    def forward(self, x, return_aux: bool = False):
+        output = self.layer(x)
+        if return_aux:
+            try:
+                delta = self.estimate_delta(x)
+            except (AttributeError, RuntimeError, ValueError):
+                delta = None
+            return output, {"delta": delta}
+        return output
 
 def make_mamba_mixer(
     d_model: int, d_state: int, d_conv: int, expand: float, implementation: str = "auto"
@@ -102,13 +132,31 @@ class BidirectionalMambaMixer(nn.Module):
             if backward_impl != self.implementation:
                 raise RuntimeError("Forward and backward Mamba implementations differ")
 
-    def forward(self, x):
-        forward = self.forward_mixer(x)
+    def forward(self, x, return_aux: bool = False):
+        if return_aux:
+            forward, forward_aux = self.forward_mixer(x, return_aux=True)
+        else:
+            forward = self.forward_mixer(x)
+            forward_aux = {}
         if not self.bidirectional:
-            return forward
-        backward = self.backward_mixer(torch.flip(x, dims=[1]))
+            return (forward, {"delta_forward": forward_aux.get("delta")}) if return_aux else forward
+        reversed_x = torch.flip(x, dims=[1])
+        if return_aux:
+            backward, backward_aux = self.backward_mixer(reversed_x, return_aux=True)
+        else:
+            backward = self.backward_mixer(reversed_x)
+            backward_aux = {}
         backward = torch.flip(backward, dims=[1])
-        return 0.5 * (forward + backward)
+        output = 0.5 * (forward + backward)
+        if return_aux:
+            backward_delta = backward_aux.get("delta")
+            if backward_delta is not None:
+                backward_delta = torch.flip(backward_delta, dims=[1])
+            return output, {
+                "delta_forward": forward_aux.get("delta"),
+                "delta_backward": backward_delta,
+            }
+        return output
 
 class MambaResidualBlock(nn.Module):
     def __init__(
@@ -124,8 +172,12 @@ class MambaResidualBlock(nn.Module):
         self.dropout = nn.Dropout(dropout)
         self.mamba_impl = self.mixer.implementation
 
-    def forward(self, x):
-        return x + self.dropout(self.mixer(self.norm(x)))
+    def forward(self, x, return_aux: bool = False):
+        normalized = self.norm(x)
+        if return_aux:
+            mixed, aux = self.mixer(normalized, return_aux=True)
+            return x + self.dropout(mixed), aux
+        return x + self.dropout(self.mixer(normalized))
 
 class MambaEncoder(nn.Module):
     def __init__(
@@ -143,9 +195,14 @@ class MambaEncoder(nn.Module):
         self.mamba_impl = self.blocks[0].mamba_impl if self.blocks else "fallback"
 
     def forward(self, x, return_aux: bool = False):
+        delta_values = []
         for block in self.blocks:
-            x = block(x)
+            if return_aux:
+                x, aux = block(x, return_aux=True)
+                delta_values.append(aux)
+            else:
+                x = block(x)
         x = self.final_norm(x)
         if return_aux:
-            return x, {"mamba_impl": self.mamba_impl}
+            return x, {"mamba_impl": self.mamba_impl, "delta_values": delta_values}
         return x
