@@ -246,6 +246,20 @@ def main():
     else:
         efficiency_summary = pd.DataFrame()
     write_table(efficiency_summary, output, "T7_efficiency")
+    if not runs.empty and {"train_samples_per_epoch", "train_throughput_sps"}.issubset(runs.columns):
+        training_rows = runs.copy()
+        for field in ("epoch_time_s", "train_samples_per_epoch", "train_throughput_sps"):
+            training_rows[field] = pd.to_numeric(training_rows[field], errors="coerce")
+        training_summary = training_rows.groupby(
+            ["dataset", "model", "window_s", "sampling_rate_hz", "effective_batch",
+             "gpu", "precision_mode", "mamba_impl"],
+            dropna=False,
+        )[["epoch_time_s", "train_samples_per_epoch", "train_throughput_sps"]].agg(
+            ["count", "mean", "std"]
+        ).reset_index()
+    else:
+        training_summary = pd.DataFrame()
+    write_table(training_summary, output, "T7_training_throughput")
     ptb_rows = runs.loc[runs["dataset"] == "PTB-XL"].copy() if not runs.empty else pd.DataFrame()
     if not ptb_rows.empty:
         for field in ("test_auroc", "test_macro_f1_5"):
@@ -257,14 +271,11 @@ def main():
         ptb_summary = pd.DataFrame()
     write_table(ptb_summary, output, "T8_ptbxl_results")
 
-    probe_summary = pd.DataFrame()
-    if not probe.empty:
-        for field in ("accuracy", "ci_low", "ci_high"):
-            probe[field] = pd.to_numeric(probe[field], errors="coerce")
-        probe_summary = probe.groupby(
-            ["model", "variant", "d_beats"], dropna=False
-        )[["accuracy", "ci_low", "ci_high"]].agg(["count", "mean", "std"]).reset_index()
+    probe_summary = read_csv(
+        root / "statistics" / "probe_accuracy_seed_averaged.csv"
+    )
     write_table(probe_summary, output, "T9_recall_probe")
+
     write_table(
         read_csv(root / "statistics" / "probe_pairwise_accuracy.csv"),
         output,
