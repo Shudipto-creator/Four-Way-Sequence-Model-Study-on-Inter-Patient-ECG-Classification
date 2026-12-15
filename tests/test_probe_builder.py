@@ -24,4 +24,4 @@ def test_probe_builder_uses_real_key_beats_n_fillers_and_fixed_query(tmp_path):
     assert x.shape == (1, 4 * 288)
     assert int(y) in (0, 1)
     assert metadata["center_sample"] == 3 * 288 + 144
-    assert float(x[0, 0, metadata["center_sample"]]) == 3.0
+    assert float(x[0, metadata["center_sample"]]) == 3.0
