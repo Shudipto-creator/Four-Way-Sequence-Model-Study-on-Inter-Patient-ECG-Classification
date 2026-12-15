@@ -172,6 +172,7 @@ def main():
         "epochs_run": fit["epochs_run"],
         "best_epoch": fit["best_epoch"],
         "val_macro_f1": fit["best_val_macro_f1"],
+        "val_primary_metric": fit["best_val_macro_auroc"],
         "test_macro_f1_4": "",
         "test_macro_f1_5": test_metrics["macro_f1"],
         "test_primary_metric": test_metrics["macro_auroc"],
