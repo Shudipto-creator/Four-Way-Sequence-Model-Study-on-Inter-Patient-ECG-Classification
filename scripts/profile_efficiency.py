@@ -28,7 +28,7 @@ def append_result(root: Path, model, mode: str, row: dict):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", default="configs/base.yaml")
-    parser.add_argument("--models", nargs="+", default=["bilstm", "transformer", "mamba", "hybrid"])
+    parser.add_argument("--models", nargs="+", default=["bilstm", "transformer_naive", "transformer", "mamba", "hybrid"])
     parser.add_argument("--lengths", nargs="+", type=int, default=None)
     parser.add_argument("--windows", nargs="+", type=float, default=[0.8, 3.0, 6.0, 12.0])
     parser.add_argument("--batches", nargs="+", type=int, default=[1, 32])
