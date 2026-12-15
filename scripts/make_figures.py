@@ -11,6 +11,7 @@ import pandas as pd
 from sklearn.metrics import confusion_matrix
 
 from ecgstudy.data.windows import extract_centered_window
+from ecgstudy.utils import load_yaml
 
 
 def save_figure(fig, output: Path, name: str):
@@ -52,8 +53,7 @@ def plot_pipeline(output: Path):
     save_figure(fig, output, "F1_study_pipeline")
 
 
-def plot_data_distribution(results_root: Path, output: Path):
-    index_path = Path("data/processed/mitbih_index_strict_subject.csv")
+def plot_data_distribution(index_path: Path, output: Path):
     if not index_path.is_file():
         print("F2 not generated: strict subject MIT-BIH index is missing.")
         return
@@ -70,9 +70,7 @@ def plot_data_distribution(results_root: Path, output: Path):
     save_figure(fig, output, "F2_class_distribution")
 
 
-def plot_example_windows(output: Path):
-    index_path = Path("data/processed/mitbih_index_strict_subject.csv")
-    signal_dir = Path("data/processed/signals")
+def plot_example_windows(index_path: Path, signal_dir: Path, sampling_rate: int, output: Path):
     if not index_path.is_file() or not signal_dir.is_dir():
         print("F3 not generated: processed MIT-BIH signals are missing.")
         return
@@ -86,9 +84,9 @@ def plot_example_windows(output: Path):
     lengths = [0.8, 3.0, 6.0, 12.0]
     fig, axes = plt.subplots(4, 1, figsize=(10, 8), constrained_layout=True)
     for ax, duration in zip(axes, lengths):
-        length = int(round(duration * 360))
+        length = int(round(duration * sampling_rate))
         window = extract_centered_window(signal, int(row["sample"]), length)
-        time_s = (np.arange(length) - length // 2) / 360.0
+        time_s = (np.arange(length) - length // 2) / sampling_rate
         ax.plot(time_s, window, linewidth=0.8)
         ax.axvline(0.0, linestyle="--", linewidth=1.0, label="Annotated R peak")
         ax.set(xlabel="Time relative to R peak (s)", ylabel="Normalized ECG",
@@ -168,7 +166,7 @@ def plot_training_curves(runs: pd.DataFrame, results_root: Path, output: Path):
     save_figure(fig, output, "F5_training_curves")
 
 
-def plot_context_class_gains(runs: pd.DataFrame, output: Path):
+def plot_context_class_gains(runs: pd.DataFrame, results_root: Path, output: Path):
     required = {"dataset", "variant", "model", "window_s", "f1_S", "f1_V", "f1_F"}
     if runs.empty or not required.issubset(runs.columns):
         print("F7 not generated: per class MIT-BIH metrics are missing.")
@@ -180,30 +178,62 @@ def plot_context_class_gains(runs: pd.DataFrame, output: Path):
     if subset.empty or not {0.8, 12.0}.issubset(set(subset["window_s"])):
         print("F7 not generated: both 0.8 and 12 second runs are required.")
         return
-    values = []
-    for model_name, group in subset.groupby("model"):
-        for label in ("S", "V", "F"):
-            column = f"f1_{label}"
-            for window in (0.8, 12.0):
-                selected = pd.to_numeric(
-                    group.loc[group["window_s"] == window, column], errors="coerce"
-                ).dropna()
-                if len(selected):
-                    values.append({
-                        "model": model_name, "class": label, "window_s": window,
-                        "mean_f1": float(selected.mean()),
-                    })
-    summary = pd.DataFrame(values)
-    wide = summary.pivot(index=["model", "class"], columns="window_s", values="mean_f1")
-    if 0.8 not in wide or 12.0 not in wide:
-        print("F7 not generated: one or more per class context values are missing.")
-        return
-    gains = (wide[12.0] - wide[0.8]).unstack("class").reindex(columns=["S", "V", "F"])
-    fig, ax = plt.subplots(figsize=(8.5, 4.8))
-    gains.plot(kind="bar", ax=ax)
+    gains_path = results_root / "statistics" / "context_class_gain_seed_averaged.csv"
+    if gains_path.is_file():
+        gain_rows = pd.read_csv(gains_path)
+        gain_rows = gain_rows.loc[
+            (gain_rows["short_window_s"] == 0.8)
+            & (gain_rows["long_window_s"] == 12.0)
+        ].copy()
+        if gain_rows.empty:
+            print("F7 not generated: no bootstrapped 0.8 to 12 second class gains.")
+            return
+        pivot = gain_rows.pivot(index="model", columns="class", values="difference")
+        low = gain_rows.pivot(index="model", columns="class", values="ci_low")
+        high = gain_rows.pivot(index="model", columns="class", values="ci_high")
+        classes = [name for name in ("S", "V", "F") if name in pivot.columns]
+        pivot, low, high = (
+            table.reindex(columns=classes) for table in (pivot, low, high)
+        )
+        fig, ax = plt.subplots(figsize=(8.5, 4.8))
+        x = np.arange(len(pivot.index))
+        width = 0.22
+        for index, label in enumerate(classes):
+            means = pivot[label].to_numpy(dtype=float)
+            errors = np.vstack([
+                np.maximum(0.0, means - low[label].to_numpy(dtype=float)),
+                np.maximum(0.0, high[label].to_numpy(dtype=float) - means),
+            ])
+            ax.bar(
+                x + (index - (len(classes) - 1) / 2) * width,
+                means, width, yerr=errors, capsize=3, label=label,
+            )
+        ax.set_xticks(x, pivot.index, rotation=20)
+    else:
+        values = []
+        for model_name, group in subset.groupby("model"):
+            for label in ("S", "V", "F"):
+                column = f"f1_{label}"
+                means = {}
+                for window in (0.8, 12.0):
+                    selected = pd.to_numeric(
+                        group.loc[group["window_s"] == window, column], errors="coerce"
+                    ).dropna()
+                    if len(selected):
+                        means[window] = float(selected.mean())
+                if set(means) == {0.8, 12.0}:
+                    values.append({"model": model_name, "class": label,
+                                   "gain": means[12.0] - means[0.8]})
+        summary = pd.DataFrame(values)
+        if summary.empty:
+            print("F7 not generated: per class context values are missing.")
+            return
+        pivot = summary.pivot(index="model", columns="class", values="gain")
+        pivot.plot(kind="bar", ax=ax)
+        ax.set_xticklabels(pivot.index, rotation=20)
     ax.axhline(0.0, linestyle=":", linewidth=1)
     ax.set(xlabel="Model", ylabel="Change in class F1 (12 s minus 0.8 s)",
-           title="Class specific context gain")
+           title="Class specific context gain, with patient cluster intervals when available")
     ax.legend(title="AAMI class")
     ax.grid(True, axis="y", alpha=0.2)
     save_figure(fig, output, "F7_class_context_gain")
@@ -265,8 +295,8 @@ def plot_confusion_matrices(runs: pd.DataFrame, results_root: Path, output: Path
     save_figure(fig, output, "F8_confusion_matrices")
 
 
-def plot_real_efficiency(output: Path):
-    path = Path("results/efficiency.csv")
+def plot_real_efficiency(results_root: Path, output: Path):
+    path = results_root / "efficiency.csv"
     if not path.is_file():
         print("F9 not generated: efficiency.csv is missing.")
         return
@@ -333,14 +363,29 @@ def plot_mitbih_context(runs: pd.DataFrame, output: Path):
     grouped = subset.groupby(["protocol", "model", "variant", "window_s"])["test_macro_f1_4"].agg(
         ["mean", "std"]
     ).reset_index()
+    ci_path = output.parent / "statistics" / "macro_f1_seed_averaged_ci.csv"
+    if ci_path.is_file():
+        ci = pd.read_csv(ci_path)
+        grouped = grouped.merge(
+            ci[["protocol", "model", "window_s", "ci_low", "ci_high"]],
+            on=["protocol", "model", "window_s"], how="left",
+        )
     fig, ax = plt.subplots(figsize=(7.2, 4.6))
     markers = ["o", "s", "^", "D", "v", "P", "X"]
     groups = list(grouped.groupby(["protocol", "model", "variant"]))
     for index, ((protocol, model, variant), group) in enumerate(groups):
         marker = markers[index % len(markers)]
         group = group.sort_values("window_s")
+        means = group["mean"].to_numpy(dtype=float)
+        if {"ci_low", "ci_high"}.issubset(group.columns) and group["ci_low"].notna().all():
+            errors = np.vstack([
+                np.maximum(0.0, means - group["ci_low"].to_numpy(dtype=float)),
+                np.maximum(0.0, group["ci_high"].to_numpy(dtype=float) - means),
+            ])
+        else:
+            errors = group["std"].fillna(0).to_numpy(dtype=float)
         ax.errorbar(
-            group["window_s"], group["mean"], yerr=group["std"].fillna(0),
+            group["window_s"], means, yerr=errors,
             marker=marker, linestyle="-", capsize=3, label=f"{model}, {variant}, {protocol}",
         )
     ax.set(
@@ -445,21 +490,28 @@ def plot_probe(probe: pd.DataFrame, output: Path):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--results", default="results")
+    parser.add_argument("--config", default="configs/base.yaml")
     args = parser.parse_args()
     root = Path(args.results)
+    config = load_yaml(args.config)
+    processed = Path(config["paths"]["processed_data"])
+    protocol = config.get("protocol", "strict_subject")
+    index_path = processed / f"mitbih_index_{protocol}.csv"
+    signal_dir = processed / "signals"
+    sample_rate = int(config["data"]["mitbih"]["sampling_rate"])
     output = root / "figures"
     output.mkdir(parents=True, exist_ok=True)
     plot_pipeline(output)
     plot_architectures(output)
-    plot_data_distribution(root, output)
-    plot_example_windows(output)
+    plot_data_distribution(index_path, output)
+    plot_example_windows(index_path, signal_dir, sample_rate, output)
 
     runs_path = root / "runs.csv"
     runs = pd.read_csv(runs_path) if runs_path.exists() else pd.DataFrame()
     if not runs.empty:
         plot_training_curves(runs, root, output)
         plot_mitbih_context(runs, output)
-        plot_context_class_gains(runs, output)
+        plot_context_class_gains(runs, root, output)
         plot_confusion_matrices(runs, root, output)
         plot_hybrid_ablations(runs, output)
         if {"dataset", "sampling_rate_hz", "test_auroc"}.issubset(runs.columns):
@@ -471,7 +523,7 @@ def main():
     if efficiency_path.exists():
         efficiency = pd.read_csv(efficiency_path)
         plot_efficiency(efficiency, output)
-        plot_real_efficiency(output)
+        plot_real_efficiency(root, output)
     else:
         print("efficiency.csv is missing.")
 
