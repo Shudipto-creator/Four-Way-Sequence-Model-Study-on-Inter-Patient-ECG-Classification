@@ -10,11 +10,11 @@ from ecgstudy.data.datasets import EpochCappedSampler, MITBIHWindowDataset
 from ecgstudy.data.labels import AAMI_CLASSES
 from ecgstudy.data.splits import load_validation_records, resolve_mitbih_splits
 from ecgstudy.evaluate import evaluate_classifier, save_predictions
-from ecgstudy.models.factory import build_model, count_parameters
+from ecgstudy.models.factory import assert_parameter_match, build_model, count_parameters
 from ecgstudy.train import Trainer, inverse_frequency_weights
 from ecgstudy.utils import (
     append_csv_row, get_git_commit, get_hardware_info, init_result_ledgers,
-    load_config_with_overrides, set_seed, utc_timestamp,
+    load_config_with_overrides, set_seed, sha256_file, utc_timestamp, write_json_atomic,
 )
 
 RUN_COLUMNS = [
@@ -24,7 +24,7 @@ RUN_COLUMNS = [
     "test_macro_f1_4", "test_macro_f1_5", "f1_N", "f1_S", "f1_V", "f1_F", "f1_Q",
     "prec_S", "rec_S", "prec_V", "rec_V", "test_auroc", "train_time_s",
     "epoch_time_s", "gpu", "precision_mode", "mamba_impl", "attn_impl",
-    "epoch_cap_N", "notes",
+    "epoch_cap_N", "config_sha256", "notes",
 ]
 
 def run_mitbih_condition(
@@ -34,6 +34,15 @@ def run_mitbih_condition(
     config = load_config_with_overrides(config_path)
     data_cfg = config["data"]["mitbih"]
     protocol = config.get("protocol", "strict_subject")
+    parameter_models = {
+        name: build_model(name, config)
+        for name in ("bilstm", "transformer", "mamba", "hybrid")
+    }
+    parameter_report = assert_parameter_match(
+        parameter_models, tolerance=float(config["model"]["parameter_match_tolerance"]),
+        hard_limit=float(config["model"]["parameter_match_hard_limit"]),
+    )
+    del parameter_models
     val_records = load_validation_records(data_cfg["validation_records_file"])
     split = resolve_mitbih_splits(protocol, val_records)
     index_path = Path(config["paths"]["processed_data"]) / f"mitbih_index_{protocol}.csv"
@@ -98,6 +107,17 @@ def run_mitbih_condition(
         train_loader, val_loader, int(train_cfg["max_epochs"]),
         int(train_cfg["early_stopping_patience"]), checkpoint_path,
     )
+    history_path = results_dir / "history" / f"{run_id}.csv"
+    history_path.parent.mkdir(parents=True, exist_ok=True)
+    pd.DataFrame(trained["history"]).to_csv(history_path, index=False)
+    config_hash = sha256_file(config_path)
+    write_json_atomic(results_dir / "metadata" / f"{run_id}.json", {
+        "run_id": run_id, "git_commit": get_git_commit(), "config_sha256": config_hash,
+        "config": config, "protocol": protocol, "train_records": list(split.train_records),
+        "validation_records": list(split.validation_records), "test_records": list(split.test_records),
+        "parameter_match": parameter_report, "training": trained, "hardware": hardware,
+        "checkpoint": str(checkpoint_path), "history": str(history_path),
+    })
     metrics, outputs = evaluate_classifier(model, test_loader, trainer.device)
     save_predictions(Path(results_dir) / "preds" / f"{run_id}.npz", outputs)
     patch = int(model_cfg.get("patch_size", 8))
@@ -122,6 +142,7 @@ def run_mitbih_condition(
         "mamba_impl": getattr(model, "mamba_impl", "not_applicable"),
         "attn_impl": getattr(model, "attn_impl", "not_applicable"),
         "epoch_cap_N": int(data_cfg.get("epoch_cap_n", 20000)),
+        "config_sha256": config_hash,
         "notes": "Test evaluated once after validation-only checkpoint selection.",
     }
     append_csv_row(results_dir / "runs.csv", row, RUN_COLUMNS)
