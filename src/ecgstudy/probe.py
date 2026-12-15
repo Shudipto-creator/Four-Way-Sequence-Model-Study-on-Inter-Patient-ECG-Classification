@@ -10,7 +10,7 @@ def evaluate_probe(model, loader, device: str | torch.device = "auto") -> dict:
         device = "cuda" if torch.cuda.is_available() else "cpu"
     device = torch.device(device)
     model.to(device).eval()
-    y_true, y_pred, subject_groups = [], [], []
+    y_true, y_pred, subject_groups, key_records, key_samples = [], [], [], [], []
     for x, y, metadata in loader:
         x = x.to(device)
         center = metadata["center_sample"].to(device)
@@ -18,12 +18,16 @@ def evaluate_probe(model, loader, device: str | torch.device = "auto") -> dict:
         y_true.extend(y.numpy().tolist())
         y_pred.extend(logits.argmax(dim=-1).cpu().numpy().tolist())
         subject_groups.extend([str(value) for value in metadata["key_subject_group"]])
+        key_records.extend(metadata["key_record"].cpu().numpy().astype(int).tolist())
+        key_samples.extend(metadata["key_sample"].cpu().numpy().astype(int).tolist())
     return {
         "accuracy": float(accuracy_score(y_true, y_pred)),
         "n_test": len(y_true),
         "y_true": np.asarray(y_true, dtype=np.int64),
         "y_pred": np.asarray(y_pred, dtype=np.int64),
         "subject_groups": np.asarray(subject_groups, dtype=str),
+        "key_records": np.asarray(key_records, dtype=np.int64),
+        "key_samples": np.asarray(key_samples, dtype=np.int64),
     }
 
 def bootstrap_accuracy_interval(
