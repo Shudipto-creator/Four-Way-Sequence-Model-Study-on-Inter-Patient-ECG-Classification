@@ -19,10 +19,10 @@ Four lists: (A) what you must provide, (B) every file in the repo, (C) every fig
 
 Cover page fields you can fill now (check them before printing):
 
-- Name: ROY SUDIPTA
-- Student ID: 20243120070
+- Name: [TO BE FILLED BY STUDENT]
+- Student ID: [STUDENT ID]
 - Major: Software Engineering
-- Phone: 13170632019
+- Phone: [PHONE NUMBER]
 - Semester: 2026 (confirm the term wording on the template)
 - Course: Deep Learning Principles and Practice
 - Teacher, email, title, date: to fill
