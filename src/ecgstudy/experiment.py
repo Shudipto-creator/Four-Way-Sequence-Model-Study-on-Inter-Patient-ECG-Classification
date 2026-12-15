@@ -80,6 +80,16 @@ def run_mitbih_condition(
         normal_cap=epoch_normal_cap,
     )
     model = build_model(model_name, config, readout_mode="center_plus_global", variant=variant)
+    if (
+        model_name.lower().replace("-", "_") in {"mamba", "bimamba", "hybrid", "gated_hybrid", "mamba_attention"}
+        and model.mamba_impl != "kernel"
+        and not bool(config["model"].get("allow_slow_fallback_training", False))
+    ):
+        raise RuntimeError(
+            "Full MIT-BIH Mamba and hybrid training requires the official CUDA selective-scan "
+            "kernel. Set model.allow_slow_fallback_training=true only for an explicitly "
+            "labelled slow-reference experiment."
+        )
     model_cfg = config["model"]
     hardware = get_hardware_info()
     run_id = (
