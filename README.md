@@ -2,7 +2,7 @@
 
 A reproducible research study comparing **BiLSTM, Transformer, Mamba, and a gated Mamba-attention hybrid** for ECG arrhythmia classification. It evaluates ECG context length, computational scaling, long-range recall, and a specific gated hybrid design under matched data and evaluation protocols.
 
-> **Research integrity status (15 December 2026):** the implementation and automated test suite have been added. CI and all data-dependent gates remain pending verification. No MIT-BIH or PTB-XL training run has been completed in this environment. There are no reported model scores, confidence intervals, or performance claims. Experimental results must come from actual runs and be stored in the machine-readable result ledgers.
+> **Research integrity status (16 December 2026):** the implementation, research scripts, and automated tests are in the repository. GitHub Actions has validated installation, compilation, and the unit suite on earlier revisions; reruns are checking the newest probe and reporting changes. No MIT-BIH or PTB-XL training run has been completed in this environment. There are no model scores or empirical performance claims. Results must come from actual runs and be stored in the machine-readable ledgers.
 
 ## Research questions
 
@@ -28,6 +28,7 @@ Never mix rows from these protocols in one result table. The strict protocol is 
 
 - A fixed validation list is committed before training.
 - Patient identity and recording identity are checked separately.
+- Each synthetic recall sequence uses a KEY beat from one subject and N-only filler beats from a different subject. Filler annotations are not reused within a distance-specific dataset. Probe confidence intervals resample both patient sources.
 - Continuous records are filtered before beat windows are extracted.
 - The MLII lead is selected by signal name, not channel index.
 - Per-record normalization is explicit and documented as a limitation.
@@ -98,22 +99,22 @@ python scripts/preprocess.py --dataset mitbih --protocol strict_subject
 # 6. Run the training-only tiny-set overfit gate
 python scripts/single_batch_overfit.py
 
-# 7. Measure a small baseline and record compute budget
-# Only after the single-batch gate passes, run one baseline for each model.
+# 7. Measure all four models for G4, using training and validation only
+python scripts/measure_baseline.py
 
-# 8. Select learning rates on the fixed 3-second validation condition
-python scripts/select_learning_rates.py --config configs/base.yaml
+# 8. Review the measured budget and explicitly approve a tier
+python scripts/approve_compute_tier.py --tier C --reason "Record the measured runtime and memory estimate."
 
-# 9. Run one MIT-BIH condition
-python scripts/run_experiment.py --config configs/base.yaml --model bilstm --window 3 --seed 0
+# 9. Run the selected, restartable experiment tier
+bash scripts/run_all.sh configs/base.yaml C
 
-# 10. Run a full experiment tier after G4 and a documented compute estimate
-bash scripts/run_all.sh configs/base.yaml C configs/base.yaml C
-
-# 11. Rebuild tables and figures from completed result records
-python scripts/statistical_analysis.py
-python scripts/make_tables.py
-python scripts/make_figures.py
+# 10. Rebuild analyses and report figures from the actual result files
+python scripts/statistical_analysis.py --results results
+python scripts/analyze_probe.py --results results
+python scripts/evaluate_hypotheses.py --results results
+python scripts/make_interpretability.py --config configs/base.yaml --results results
+python scripts/make_tables.py --results results --config configs/base.yaml
+python scripts/make_figures.py --results results --config configs/base.yaml
 ~~~
 
 Tier A uses four context lengths and five seeds, with both PTB-XL resolutions. Tier B uses three context lengths and three seeds, with the 100 Hz PTB-XL condition. Tier C is a reduced MIT-BIH study with two context lengths and three seeds. Select the tier only after measured epoch time and memory use are entered in docs/decisions.md. Tier C is not equivalent to the complete registered study.
@@ -134,7 +135,9 @@ The authoritative experiment records are:
 - results/runs.csv
 - results/efficiency.csv
 - results/probe.csv
-- results/statistics/paired_patient_bootstrap.csv
+- results/statistics/paired_patient_bootstrap_seed_averaged.csv
+- results/statistics/probe_pairwise_accuracy.csv
+- results/statistics/hypothesis_verdicts.csv
 
 For each completed run, the associated checkpoint, metadata JSON, history CSV, and prediction file are stored under checkpoints/ and results/. A result can appear in the report only when it traces back to those files and its exact configuration.
 
@@ -153,9 +156,9 @@ See docs/references.bib and docs/literature_notes.md. References with unverified
 | Research specification and hypotheses | Retained and documented |
 | Split audit and protocol correction | Implemented, data validation pending |
 | MIT-BIH and PTB-XL loaders | Implemented, dataset validation pending |
-| Four model families and ablation paths | Implemented, CI verification pending |
-| Training, evaluation, profiling, and reporting scripts | Implemented, CI verification pending |
-| Unit and synthetic integration tests | Added, CI result pending |
+| Four model families and ablation paths | Implemented, parameter match test covered |
+| Training, evaluation, profiling, and reporting scripts | Implemented, current CI rerun pending |
+| Unit and synthetic integration tests | Added, current CI rerun pending |
 | Single-batch overfit and GPU gates | Scripts added, not run |
 | Full MIT-BIH and PTB-XL experiments | Not run |
 | Empirical report results | Not available yet |
