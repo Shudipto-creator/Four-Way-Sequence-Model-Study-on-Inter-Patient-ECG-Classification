@@ -40,7 +40,10 @@ def load_prediction(row: pd.Series) -> dict:
 
 
 def verify_same_sequences(reference: dict, candidate: dict, context: str) -> None:
-    for field in ("y_true", "subject_groups", "key_records", "key_samples"):
+    for field in (
+        "y_true", "subject_groups", "key_subject_groups",
+        "filler_subject_groups", "key_records", "key_samples",
+    ):
         if not np.array_equal(reference[field], candidate[field]):
             raise ValueError(f"Probe sequences are not aligned for {context}: {field}")
 
