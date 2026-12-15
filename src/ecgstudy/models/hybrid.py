@@ -43,8 +43,11 @@ class GatedMambaAttentionBlock(nn.Module):
     def forward(self, x, return_aux: bool = False):
         normalized = self.norm(x)
         batch, length, _ = normalized.shape
+        mamba_aux = {}
         if self.variant == "attention_only":
             mamba_features = torch.zeros_like(x)
+        elif return_aux:
+            mamba_features, mamba_aux = self.mamba(normalized, return_aux=True)
         else:
             mamba_features = self.mamba(normalized)
 
@@ -85,6 +88,7 @@ class GatedMambaAttentionBlock(nn.Module):
                 "gate": gate.detach(),
                 "mamba_features": mamba_features.detach(),
                 "attention_features": attention_features.detach(),
+                "mamba_delta": mamba_aux,
                 "mamba_impl": self.mamba_impl,
             }
         return output
@@ -111,13 +115,19 @@ class HybridEncoder(nn.Module):
 
     def forward(self, x, return_aux: bool = False):
         gate_values = []
+        delta_values = []
         for block in self.blocks:
             if return_aux:
                 x, aux = block(x, return_aux=True)
                 gate_values.append(aux["gate"])
+                delta_values.append(aux.get("mamba_delta", {}))
             else:
                 x = block(x)
         x = self.final_norm(x)
         if return_aux:
-            return x, {"gate_values": gate_values, "mamba_impl": self.mamba_impl}
+            return x, {
+                "gate_values": gate_values,
+                "delta_values": delta_values,
+                "mamba_impl": self.mamba_impl,
+            }
         return x
