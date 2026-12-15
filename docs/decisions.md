@@ -28,3 +28,10 @@ Newest entries are appended. Decisions that change the registered protocol are a
 - Reason: this session has GitHub repository access but no access to the user's local GPU or PhysioNet credentials/session.
 - Effect on results or claims: scripts and tests can be prepared here; full empirical completion remains pending execution on a suitable machine.
 - Who decided: agent.
+
+## 2026-12-15, matched parameter configuration
+- Decision: use BiLSTM hidden size 144 per direction, four Transformer encoder layers, four Mamba blocks with expansion 1.75, and three hybrid blocks with Mamba expansion 1.5 and attention width 64.
+- Options considered: use default sizes without counting; reduce depth of the course specified Transformer; adjust recurrent hidden size and state-space expansion/depth while keeping the shared 128 dimensional token space.
+- Reason: analytical parameter estimates put all four full models near 0.8 to 0.86 million trainable parameters, meeting the intended 10 percent spread while preserving four Transformer layers and the full hybrid branches.
+- Effect on results or claims: exact counts must be computed by count_parameters and checked by the parameter-match test on the installed PyTorch version before training. If the test fails, do not train.
+- Who decided: agent; the configuration remains subject to automated test confirmation.
