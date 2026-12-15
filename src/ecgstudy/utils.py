@@ -26,7 +26,7 @@ RUN_COLUMNS = [
     "prec_N", "rec_N", "prec_S", "rec_S", "prec_V", "rec_V",
     "prec_F", "rec_F", "prec_Q", "rec_Q",
     "support_N", "support_S", "support_V", "support_F", "support_Q",
-    "test_auroc", "train_time_s", "epoch_time_s",
+    "test_auroc", "train_time_s", "epoch_time_s", "train_epoch_time_s",
     "train_samples_per_epoch", "train_throughput_sps",
     "gpu", "precision_mode", "mamba_impl",
     "attn_impl", "epoch_cap_N", "config_sha256", "notes",
