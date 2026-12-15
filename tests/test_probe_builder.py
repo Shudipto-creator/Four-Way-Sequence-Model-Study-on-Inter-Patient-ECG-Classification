@@ -17,10 +17,12 @@ def make_probe_fixture(tmp_path):
         "validation": (3, 4),
         "test": (5, 6),
     }
-    annotation_positions = [(300, "N"), (900, "N"), (1500, "N"), (2100, "V")]
+    annotation_positions = [
+        (250 + 250 * index, "N") for index in range(16)
+    ] + [(4500, "V")]
     for split, records in records_by_split.items():
         for record in records:
-            signal = np.zeros(3000, dtype=np.float32)
+            signal = np.zeros(5000, dtype=np.float32)
             for position, label in annotation_positions:
                 signal[position] = 1.0 if label == "N" else 2.0
                 rows.append({
