@@ -4,6 +4,7 @@ from ecgstudy.probe import (
     bootstrap_accuracy_interval,
     bootstrap_accuracy_interval_multiway,
 )
+from ecgstudy.stats import bootstrap_seed_averaged_accuracy_multiway
 
 def test_probe_accuracy_bootstrap_uses_subject_clusters():
     y = np.asarray([0, 1, 0, 1, 0, 1])
@@ -53,3 +54,21 @@ def test_multiway_bootstrap_shares_weights_when_patient_appears_in_both_roles():
     )
     assert low == pytest.approx(1.0)
     assert high == pytest.approx(1.0)
+
+
+
+def test_seed_averaged_probe_accuracy_uses_multiway_patient_bootstrap():
+    y = np.asarray([0, 1, 0, 1, 0, 1, 0, 1])
+    key_groups = np.asarray(["p1", "p1", "p2", "p2", "p3", "p3", "p4", "p4"])
+    filler_groups = np.asarray(["p3", "p4", "p4", "p1", "p1", "p2", "p2", "p3"])
+    predictions = {0: y.copy(), 1: y.copy()}
+    result = bootstrap_seed_averaged_accuracy_multiway(
+        y, predictions, key_groups, filler_groups, n_resamples=200, seed=21,
+    )
+    assert result["estimate"] == pytest.approx(1.0)
+    assert result["ci_low"] == pytest.approx(1.0)
+    assert result["ci_high"] == pytest.approx(1.0)
+    assert result["n_key_groups"] == 4
+    assert result["n_filler_groups"] == 4
+    assert result["n_subjects_union"] == 4
+    assert result["n_seeds"] == 2
