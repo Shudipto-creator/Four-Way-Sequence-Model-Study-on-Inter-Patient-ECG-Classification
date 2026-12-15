@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+import itertools
 import math
 import time
 from pathlib import Path
@@ -27,7 +28,7 @@ class PTBXLTrainer:
         self.optimizer = torch.optim.AdamW(
             self.model.parameters(), lr=learning_rate, weight_decay=weight_decay
         )
-        self.criterion = torch.nn.BCEWithLogitsLoss()
+        self.criterion = torch.nn.BCEWithLogitsLoss(reduction="sum")
         self.gradient_clip = float(gradient_clip)
         self.accumulation_steps = max(1, int(accumulation_steps))
         self.warmup_fraction = float(warmup_fraction)
@@ -62,10 +63,10 @@ class PTBXLTrainer:
             x, y = x.to(self.device), y.to(self.device).float()
             with self._autocast():
                 logits = self.model(x)
-                loss = self.criterion(logits.float(), y)
+                loss_sum = self.criterion(logits.float(), y)
             targets.append(y.cpu().numpy())
             probabilities.append(torch.sigmoid(logits.float()).cpu().numpy())
-            losses.append(float(loss.item()))
+            losses.append(float(loss_sum.item()) / max(y.numel(), 1))
         y_true, probs = np.concatenate(targets), np.concatenate(probabilities)
         chosen = thresholds if thresholds is not None else np.full(y_true.shape[1], 0.5)
         metrics = multilabel_metrics(y_true, probs, chosen)
@@ -103,36 +104,32 @@ class PTBXLTrainer:
             epoch_start = time.perf_counter()
             self.model.train()
             self.optimizer.zero_grad(set_to_none=True)
-            total, count = 0.0, 0
+            loss_numerator, loss_denominator = 0.0, 0
             batches = len(train_loader)
-            for batch_index, (x, y, _metadata) in enumerate(train_loader):
-                x, y = x.to(self.device), y.to(self.device).float()
-                group_start = (
-                    batch_index // self.accumulation_steps
-                ) * self.accumulation_steps
-                group_size = min(
-                    self.accumulation_steps, batches - group_start
+            iterator = iter(train_loader)
+            for group_start in range(0, batches, self.accumulation_steps):
+                group_size = min(self.accumulation_steps, batches - group_start)
+                group = list(itertools.islice(iterator, group_size))
+                if not group:
+                    break
+                group_elements = sum(int(batch[1].numel()) for batch in group)
+                for x, y, _metadata in group:
+                    x, y = x.to(self.device), y.to(self.device).float()
+                    with self._autocast():
+                        logits = self.model(x)
+                        loss_sum = self.criterion(logits.float(), y)
+                        scaled_loss = loss_sum / group_elements
+                    self.scaler.scale(scaled_loss).backward()
+                    loss_numerator += float(loss_sum.item())
+                self.scaler.unscale_(self.optimizer)
+                torch.nn.utils.clip_grad_norm_(
+                    self.model.parameters(), self.gradient_clip
                 )
-                with self._autocast():
-                    logits = self.model(x)
-                    loss = self.criterion(logits.float(), y)
-                    scaled_loss = loss / group_size
-                self.scaler.scale(scaled_loss).backward()
-                is_step = (
-                    (batch_index + 1) % self.accumulation_steps == 0
-                    or batch_index + 1 == batches
-                )
-                if is_step:
-                    self.scaler.unscale_(self.optimizer)
-                    torch.nn.utils.clip_grad_norm_(
-                        self.model.parameters(), self.gradient_clip
-                    )
-                    self.scaler.step(self.optimizer)
-                    self.scaler.update()
-                    self.optimizer.zero_grad(set_to_none=True)
-                    scheduler.step()
-                total += float(loss.item()) * len(y)
-                count += len(y)
+                self.scaler.step(self.optimizer)
+                self.scaler.update()
+                self.optimizer.zero_grad(set_to_none=True)
+                scheduler.step()
+                loss_denominator += group_elements
 
             raw_val, y_val, p_val = self.evaluate(validation_loader)
             thresholds = select_f1_thresholds(y_val, p_val)
@@ -143,7 +140,7 @@ class PTBXLTrainer:
             epoch_times.append(epoch_time)
             history.append({
                 "epoch": epoch + 1,
-                "train_loss": total / max(count, 1),
+                "train_loss": loss_numerator / max(loss_denominator, 1),
                 "val_loss": raw_val["loss"],
                 "val_macro_auroc": validation_auroc,
                 "val_macro_f1": validation_f1,
