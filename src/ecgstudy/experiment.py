@@ -143,6 +143,7 @@ def run_mitbih_condition(
         "effective_batch": effective_batch, "params": count_parameters(model),
         "epochs_run": trained["epochs_run"], "best_epoch": trained["best_epoch"],
         "val_macro_f1": trained["best_val_macro_f1"],
+        "val_primary_metric": trained["best_val_macro_f1"],
         "test_macro_f1_4": metrics["macro_f1_4"],
         "test_macro_f1_5": metrics["macro_f1_5"],
         "test_primary_metric": metrics["macro_f1_4"],
