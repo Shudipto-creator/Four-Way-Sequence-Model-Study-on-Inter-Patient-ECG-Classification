@@ -1,6 +1,7 @@
 """Train and evaluate a mixed-distance synthetic exact-recall probe."""
 from __future__ import annotations
 import argparse
+import csv
 from pathlib import Path
 import torch
 from torch.utils.data import ConcatDataset, DataLoader
@@ -22,16 +23,39 @@ def main():
     parser.add_argument("--train-distances", nargs="+", type=int, default=[2, 8, 32, 128, 512])
     parser.add_argument("--test-distances", nargs="+", type=int, default=[2, 8, 32, 128, 512, 1024])
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--variant", choices=["full", "local_only", "summary_only", "no_gate", "mamba_only", "attention_only"], default="full")
     parser.add_argument("--implementation", choices=["auto", "kernel", "fallback"], default="auto")
     args = parser.parse_args()
     config = load_yaml(args.config)
     protocol = config.get("protocol", "strict_subject")
     index = Path(config["paths"]["processed_data"]) / f"mitbih_index_{protocol}.csv"
     signals = Path(config["paths"]["processed_data"]) / "signals"
+    if protocol != "strict_subject":
+        raise ValueError("The registered recall probe requires the strict_subject patient split.")
     if not args.train_distances or not args.test_distances:
         raise ValueError("Both train and test distance lists must be non-empty")
+    if len(set(args.train_distances)) != len(args.train_distances):
+        raise ValueError("Training distances must be unique.")
+    if len(set(args.test_distances)) != len(args.test_distances):
+        raise ValueError("Test distances must be unique.")
     if any(distance < 1 for distance in args.train_distances + args.test_distances):
         raise ValueError("Probe distances must be positive numbers of beats")
+    if args.model != "hybrid" and args.variant != "full":
+        raise ValueError("Hybrid variants can only be used with --model hybrid.")
+    run_id = f"probe_{args.model}_{args.variant}_seed{args.seed}_{protocol}"
+    results_root = Path(config["paths"]["results"])
+    ledger_path = results_root / "probe.csv"
+    completed_distances = set()
+    if ledger_path.is_file():
+        with ledger_path.open("r", encoding="utf-8", newline="") as handle:
+            for row in csv.DictReader(handle):
+                if row.get("run_id") == run_id:
+                    completed_distances.add(int(row["d_beats"]))
+    missing_distances = set(args.test_distances) - completed_distances
+    if not missing_distances:
+        print(f"Skipping completed probe run {run_id}")
+        return
+    datasets = {
     datasets = {
         "train": {
             distance: RecallProbeDataset(
@@ -51,6 +75,17 @@ def main():
             ) for distance in args.test_distances
         },
     }
+    subject_sets = {
+        split_name: set(dataset.record_to_subject.values())
+        for split_name, distance_map in datasets.items()
+        for dataset in list(distance_map.values())[:1]
+    }
+    for left, right in (("train", "validation"), ("train", "test"), ("validation", "test")):
+        overlap = subject_sets[left] & subject_sets[right]
+        if overlap:
+            raise RuntimeError(
+                f"Probe patient leakage between {left} and {right}: {sorted(overlap)}"
+            )
     train_set = ConcatDataset(list(datasets["train"].values()))
     train_loader = DataLoader(train_set, batch_size=1, shuffle=True)
     val_set = ConcatDataset(list(datasets["validation"].values()))
@@ -63,7 +98,9 @@ def main():
     model_config["model"]["hybrid"] = dict(config["model"]["hybrid"])
     model_config["model"]["hybrid"]["implementation"] = args.implementation
     set_seed(args.seed)
-    model = build_model(args.model, model_config, num_classes=2, readout_mode="query")
+    model = build_model(
+        args.model, model_config, num_classes=2, readout_mode="query", variant=args.variant
+    )
     if args.model in {"mamba", "hybrid"} and max(args.test_distances) > 8 and model.mamba_impl == "fallback":
         raise RuntimeError(
             "The long-range Mamba probe requires the official CUDA selective-scan kernel. "
@@ -105,13 +142,15 @@ def main():
     if best_state is None:
         raise RuntimeError("Probe training did not produce a valid checkpoint")
     model.load_state_dict(best_state)
-    checkpoint_path = Path(config["paths"]["checkpoints"]) / f"probe_{args.model}_seed{args.seed}.pt"
+    checkpoint_path = Path(config["paths"]["checkpoints"]) / f"{run_id}.pt"
     checkpoint_path.parent.mkdir(parents=True, exist_ok=True)
     torch.save({
         "model_state_dict": best_state,
         "best_val_accuracy": best_score,
         "best_epoch": best_epoch,
         "train_distances": list(args.train_distances),
+        "test_distances": list(args.test_distances),
+        "variant": args.variant,
         "seed": args.seed,
     }, checkpoint_path)
     rows = []
@@ -137,14 +176,13 @@ def main():
             "timestamp": utc_timestamp(),
             "git_commit": get_git_commit(),
         })
-    results_root = Path(config["paths"]["results"])
     init_result_ledgers(results_root)
-    run_id = f"probe_{args.model}_seed{args.seed}_{protocol}"
     for row in rows:
         row["run_id"] = run_id
     metadata_path = results_root / "metadata" / f"{run_id}.json"
     write_json_atomic(metadata_path, {
         "run_id": run_id,
+        "variant": args.variant,
         "config_sha256": sha256_file(args.config),
         "config": config,
         "git_commit": get_git_commit(),
@@ -164,7 +202,8 @@ def main():
     })
     result_path = results_root / "probe.csv"
     for row in rows:
-        append_csv_row(result_path, row, PROBE_COLUMNS)
+        if int(row["d_beats"]) not in completed_distances:
+            append_csv_row(result_path, row, PROBE_COLUMNS)
     print(rows)
 
 if __name__ == "__main__":
