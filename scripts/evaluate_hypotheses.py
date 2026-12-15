@@ -1,0 +1,368 @@
+"""Evaluate the pre-registered hypotheses from stored statistical outputs."""
+from __future__ import annotations
+
+import argparse
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+from ecgstudy.utils import get_git_commit, utc_timestamp
+
+
+def read_csv(path: Path) -> pd.DataFrame:
+    return pd.read_csv(path) if path.is_file() else pd.DataFrame()
+
+
+def family(value: str) -> str:
+    name = str(value).lower()
+    if "hybrid" in name:
+        return "hybrid"
+    if "transformer" in name:
+        return "transformer"
+    if "mamba" in name:
+        return "mamba"
+    if "lstm" in name:
+        return "bilstm"
+    return name
+
+
+def verdict(status: str, evidence: str, hypothesis: str, title: str) -> dict:
+    return {
+        "hypothesis": hypothesis,
+        "claim": title,
+        "verdict": status,
+        "evidence": evidence,
+        "evaluated_at_utc": utc_timestamp(),
+        "git_commit": get_git_commit(),
+    }
+
+
+def result_rows():
+    return []
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--results", default="results")
+    args = parser.parse_args()
+    root = Path(args.results)
+    stats = root / "statistics"
+    stats.mkdir(parents=True, exist_ok=True)
+    rows = []
+
+    # H1: 3-second context gain and whether S gains most.
+    context = read_csv(stats / "context_gain_seed_averaged.csv")
+    class_gain = read_csv(stats / "context_class_gain_seed_averaged.csv")
+    if context.empty or class_gain.empty:
+        rows.append(verdict(
+            "not_evaluated",
+            "Missing seed averaged patient cluster intervals for context gain.",
+            "H1", "Context gain from 0.8 seconds to 3 seconds",
+        ))
+    else:
+        primary = context.loc[
+            (context["short_window_s"] == 0.8)
+            & (context["long_window_s"] == 3.0)
+        ].copy()
+        class_primary = class_gain.loc[
+            (class_gain["short_window_s"] == 0.8)
+            & (class_gain["long_window_s"] == 3.0)
+        ].copy()
+        expected_models = {"bilstm", "transformer", "mamba", "hybrid"}
+        primary["family"] = primary["model"].map(family)
+        class_primary["family"] = class_primary["model"].map(family)
+        present = set(primary["family"])
+        complete = expected_models.issubset(present)
+        positive = primary.loc[primary["ci_low"] > 0, "family"].nunique()
+        largest_s = 0
+        for model_name, group in class_primary.groupby("family"):
+            gains = group.set_index("class")["difference"].to_dict()
+            if {"S", "V", "F"}.issubset(gains) and gains["S"] > max(gains["V"], gains["F"]):
+                largest_s += 1
+        all_positive = complete and positive == len(expected_models)
+        all_s_largest = complete and largest_s == len(expected_models)
+        no_positive = positive == 0
+        if all_positive and all_s_largest:
+            status = "confirmed"
+        elif no_positive:
+            status = "rejected"
+        else:
+            status = "partly_confirmed"
+        rows.append(verdict(
+            status,
+            f"Positive 95% cluster intervals: {positive}/4 model families. "
+            f"S class had the largest mean F1 gain in {largest_s}/4 families. "
+            "Only matched seeds and patient groups are used.",
+            "H1", "For every model, longer context improves macro F1 and S gains most",
+        ))
+
+    # H2: Mamba minus Transformer gap across duration.
+    paired = read_csv(stats / "paired_patient_bootstrap_seed_averaged.csv")
+    if paired.empty:
+        rows.append(verdict(
+            "not_evaluated", "No seed averaged paired model comparisons are available.",
+            "H2", "Mamba versus Transformer gap is non-decreasing with context",
+        ))
+    else:
+        h2 = paired.copy()
+        h2["family_a"] = h2["model_a"].map(family)
+        h2["family_b"] = h2["model_b"].map(family)
+        selected = h2.loc[
+            ((h2["family_a"] == "mamba") & (h2["family_b"] == "transformer"))
+            | ((h2["family_a"] == "transformer") & (h2["family_b"] == "mamba"))
+        ].copy()
+        if selected.empty or not (selected["window_s"] == 12.0).any():
+            rows.append(verdict(
+                "not_evaluated",
+                "Matched 12 second Mamba and Transformer runs are not available.",
+                "H2", "Mamba versus Transformer gap is non-decreasing with context",
+            ))
+        else:
+            selected["mamba_minus_transformer"] = np.where(
+                selected["family_a"] == "mamba",
+                selected["difference"],
+                -selected["difference"],
+            )
+            selected["oriented_ci_low"] = np.where(
+                selected["family_a"] == "mamba",
+                selected["ci_low"],
+                -selected["ci_high"],
+            )
+            selected["oriented_ci_high"] = np.where(
+                selected["family_a"] == "mamba",
+                selected["ci_high"],
+                -selected["ci_low"],
+            )
+            selected = selected.sort_values("window_s")
+            gaps = selected["mamba_minus_transformer"].to_numpy(dtype=float)
+            non_decreasing = bool(np.all(np.diff(gaps) >= -1e-12))
+            at_12 = selected.loc[selected["window_s"] == 12.0].iloc[-1]
+            significant_12 = (
+                float(at_12["oriented_ci_low"]) > 0
+                or float(at_12["oriented_ci_high"]) < 0
+            )
+            status = (
+                "confirmed" if non_decreasing and significant_12
+                else "partly_confirmed" if non_decreasing
+                else "rejected"
+            )
+            rows.append(verdict(
+                status,
+                f"Mamba minus Transformer gaps by window: "
+                f"{dict(zip(selected['window_s'].tolist(), gaps.tolist()))}. "
+                f"12 second 95% CI: [{at_12['oriented_ci_low']:.4f}, "
+                f"{at_12['oriented_ci_high']:.4f}].",
+                "H2", "Mamba versus Transformer gap is non-decreasing with context",
+            ))
+
+    # H3: registered scaling exponents.
+    slopes = read_csv(stats / "scaling_law_fits.csv")
+    if slopes.empty:
+        rows.append(verdict(
+            "not_evaluated", "No completed three-length scaling fits are available.",
+            "H3", "Naive attention is quadratic while Mamba, hybrid and fused attention scale near linearly",
+        ))
+    else:
+        slopes = slopes.copy()
+        slopes["family"] = slopes["model"].map(family)
+        checks = []
+        def check(model_mask, measurement, low, high, label):
+            values = slopes.loc[
+                model_mask & (slopes["measurement"] == measurement), "slope"
+            ].dropna()
+            expected = 1 if label == "single" else 2
+            checks.append({
+                "label": label,
+                "measurement": measurement,
+                "n": int(len(values)),
+                "pass": bool(len(values) >= expected and values.between(low, high).all()),
+                "values": values.tolist(),
+            })
+        naive = slopes["attn_backend"].astype(str).str.lower() == "naive"
+        sdpa = slopes["attn_backend"].astype(str).str.lower().isin(["sdpa", "fused"])
+        check((slopes["family"] == "transformer") & naive, "latency_ms_median", 1.6, 2.2, "single")
+        check(slopes["family"].isin(["mamba", "hybrid"]), "latency_ms_median", 0.8, 1.2, "pair")
+        check((slopes["family"] == "transformer") & naive, "peak_mem_mb", 1.6, 2.2, "single")
+        check(
+            slopes["family"].isin(["mamba", "hybrid", "bilstm"])
+            | ((slopes["family"] == "transformer") & sdpa),
+            "peak_mem_mb", 0.8, 1.2, "quad",
+        )
+        passed = sum(item["pass"] for item in checks)
+        status = "confirmed" if passed == len(checks) else (
+            "partly_confirmed" if passed else "rejected"
+        )
+        rows.append(verdict(
+            status,
+            "; ".join(
+                f"{item['measurement']} {item['label']}: {item['values']}, "
+                f"criterion {'passed' if item['pass'] else 'not passed'}"
+                for item in checks
+            ),
+            "H3", "Registered sequence scaling exponents",
+        ))
+
+    # H4: Transformer versus Mamba recall at short and long distances.
+    probe = read_csv(stats / "probe_pairwise_accuracy.csv")
+    if probe.empty:
+        rows.append(verdict(
+            "not_evaluated", "No paired subject clustered probe comparisons are available.",
+            "H4", "Transformer is stronger at long recall distances and similar at short distances",
+        ))
+    else:
+        h4 = probe.loc[
+            (probe["model_a"] == "transformer") & (probe["model_b"] == "mamba")
+            & (probe["variant_a"] == "full") & (probe["variant_b"] == "full")
+        ].copy()
+        near = h4.loc[h4["d_beats"] <= 8]
+        far = h4.loc[h4["d_beats"] >= 128]
+        if near.empty or far.empty:
+            status = "not_evaluated"
+            evidence = "Probe results do not cover both d<=8 and d>=128."
+        else:
+            near_pass = bool(
+                (near["ci_low"] >= -0.05).all()
+                and (near["ci_high"] <= 0.05).all()
+            )
+            far_pass = bool((far["ci_low"] > 0).all())
+            if near_pass and far_pass:
+                status = "confirmed"
+            elif not far_pass and (far["ci_high"] < 0).any():
+                status = "rejected"
+            else:
+                status = "partly_confirmed"
+            evidence = (
+                f"Near-distance CIs: {near[['d_beats','difference','ci_low','ci_high']].to_dict('records')}. "
+                f"Far-distance CIs: {far[['d_beats','difference','ci_low','ci_high']].to_dict('records')}."
+            )
+        rows.append(verdict(
+            status, evidence, "H4",
+            "Transformer recall advantage at long distances with parity at short distances",
+        ))
+
+    # H5(a) and H5(b): paired probe ablations.
+    if probe.empty:
+        for hypothesis, title in (
+            ("H5a", "Full hybrid is not significantly worse than Transformer on the probe"),
+            ("H5b", "Local only hybrid does not beat Mamba on long-distance recall"),
+        ):
+            rows.append(verdict("not_evaluated", "No paired subject clustered probe comparisons.",
+                                hypothesis, title))
+    else:
+        full = probe.loc[
+            (probe["model_a"] == "hybrid") & (probe["variant_a"] == "full")
+            & (probe["model_b"] == "transformer") & (probe["variant_b"] == "full")
+        ]
+        if full.empty:
+            status, evidence = "not_evaluated", "Full hybrid and Transformer paired probe data are missing."
+        else:
+            failures = full.loc[full["ci_high"] < 0]
+            status = "rejected" if not failures.empty else "confirmed"
+            evidence = (
+                f"Distances where full Hybrid is significantly worse: "
+                f"{failures['d_beats'].astype(int).tolist()}."
+            )
+        rows.append(verdict(
+            status, evidence, "H5a",
+            "Full hybrid is not significantly worse than Transformer on the probe",
+        ))
+
+        local = probe.loc[
+            (probe["model_a"] == "hybrid") & (probe["variant_a"] == "local_only")
+            & (probe["model_b"] == "mamba") & (probe["variant_b"] == "full")
+            & (probe["d_beats"] >= 128)
+        ]
+        if local.empty:
+            status, evidence = "not_evaluated", "No long-distance local-only hybrid versus Mamba comparisons."
+        else:
+            violations = local.loc[local["ci_low"] > 0]
+            status = "rejected" if not violations.empty else "confirmed"
+            evidence = (
+                f"Long distances where local-only significantly beats Mamba: "
+                f"{violations['d_beats'].astype(int).tolist()}."
+            )
+        rows.append(verdict(
+            status, evidence, "H5b",
+            "Local only hybrid does not beat Mamba on long-distance recall",
+        ))
+
+    # H5(c): hybrid versus Mamba at 12 seconds, with a non-inferiority margin of 0.01.
+    if paired.empty:
+        status, evidence = "not_evaluated", "No paired MIT-BIH model comparisons are available."
+    else:
+        mit = paired.copy()
+        mit["family_a"] = mit["model_a"].map(family)
+        mit["family_b"] = mit["model_b"].map(family)
+        selected = mit.loc[
+            (mit["window_s"] == 12.0)
+            & (((mit["family_a"] == "hybrid") & (mit["family_b"] == "mamba"))
+               | ((mit["family_a"] == "mamba") & (mit["family_b"] == "hybrid")))
+        ].copy()
+        if selected.empty:
+            status, evidence = "not_evaluated", "No 12 second full hybrid versus Mamba paired interval."
+        else:
+            selected["hybrid_ci_low"] = np.where(
+                selected["family_a"] == "hybrid",
+                selected["ci_low"], -selected["ci_high"],
+            )
+            selected["hybrid_ci_high"] = np.where(
+                selected["family_a"] == "hybrid",
+                selected["ci_high"], -selected["ci_low"],
+            )
+            if (selected["hybrid_ci_low"] >= -0.01).all():
+                status = "confirmed"
+            elif (selected["hybrid_ci_high"] < -0.01).any():
+                status = "rejected"
+            else:
+                status = "partly_confirmed"
+            evidence = selected[
+                ["difference", "hybrid_ci_low", "hybrid_ci_high", "n_seeds"]
+            ].to_dict("records").__str__()
+    rows.append(verdict(
+        status, evidence, "H5c",
+        "At 12 seconds, hybrid macro F1 is not worse than Mamba by more than 0.01",
+    ))
+
+    # H5(d): compare sequence scaling slopes to Mamba.
+    if slopes.empty:
+        status, evidence = "not_evaluated", "No completed scaling slope fits are available."
+    else:
+        relevant = slopes.copy()
+        relevant["family"] = relevant["model"].map(family)
+        mamba = relevant.loc[relevant["family"] == "mamba"]
+        hybrid = relevant.loc[relevant["family"] == "hybrid"]
+        differences = []
+        for measurement in ("latency_ms_median", "peak_mem_mb"):
+            m = mamba.loc[mamba["measurement"] == measurement, "slope"]
+            h = hybrid.loc[hybrid["measurement"] == measurement, "slope"]
+            if m.empty or h.empty:
+                continue
+            differences.append((measurement, abs(float(m.iloc[0]) - float(h.iloc[0]))))
+        if len(differences) < 2:
+            status, evidence = "not_evaluated", "Both latency and memory slopes are required for Mamba and hybrid."
+        elif all(value <= 0.25 for _, value in differences):
+            status = "confirmed"
+            evidence = str(differences)
+        elif all(value > 0.25 for _, value in differences):
+            status = "rejected"
+            evidence = str(differences)
+        else:
+            status = "partly_confirmed"
+            evidence = str(differences)
+    rows.append(verdict(
+        status, evidence, "H5d",
+        "Hybrid latency and memory slopes are within 0.25 of Mamba slopes",
+    ))
+
+    output = pd.DataFrame(rows)
+    output_path = stats / "hypothesis_verdicts.csv"
+    output.to_csv(output_path, index=False)
+    (stats / "hypothesis_verdicts.md").write_text(
+        output.to_markdown(index=False), encoding="utf-8"
+    )
+    print(output[["hypothesis", "verdict", "claim"]].to_string(index=False))
+
+
+if __name__ == "__main__":
+    main()
