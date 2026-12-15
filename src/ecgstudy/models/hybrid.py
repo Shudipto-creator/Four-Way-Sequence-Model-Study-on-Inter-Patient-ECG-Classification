@@ -22,6 +22,7 @@ class GatedMambaAttentionBlock(nn.Module):
             raise ValueError(f"Unknown hybrid variant: {variant}")
         self.variant = variant
         self.norm = nn.LayerNorm(d_model)
+        self.output_norm = nn.LayerNorm(d_model)
         self.mamba = BidirectionalMambaMixer(
             d_model, d_state, d_conv, mamba_expand, implementation,
             bidirectional=bidirectional_mamba,
@@ -78,7 +79,7 @@ class GatedMambaAttentionBlock(nn.Module):
                 )
                 mixed = gate * mamba_features + (1.0 - gate) * attention_features
 
-        output = x + self.dropout(mixed)
+        output = self.output_norm(x + self.dropout(mixed))
         if return_aux:
             return output, {
                 "gate": gate.detach(),
