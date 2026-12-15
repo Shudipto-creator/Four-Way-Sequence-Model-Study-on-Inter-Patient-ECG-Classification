@@ -59,8 +59,7 @@ def main():
     model_config["model"] = dict(config["model"])
     model_config["model"]["mamba"] = dict(config["model"]["mamba"])
     model_config["model"]["mamba"]["implementation"] = args.implementation
-    # One 288-sample heartbeat is one sequence token in this memory probe.
-    model_config["model"]["patch_size"] = 288
+    # Preserve the registered shared patch size: 288 samples per beat equals 36 tokens.
     model_config["model"]["hybrid"] = dict(config["model"]["hybrid"])
     model_config["model"]["hybrid"]["implementation"] = args.implementation
     set_seed(args.seed)
