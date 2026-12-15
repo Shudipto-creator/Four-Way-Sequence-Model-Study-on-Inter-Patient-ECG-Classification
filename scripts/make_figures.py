@@ -1,6 +1,7 @@
 """Generate data-backed figures without mixing distinct ECG tasks."""
 from __future__ import annotations
 
+import argparse
 from pathlib import Path
 
 import matplotlib.pyplot as plt
@@ -134,7 +135,10 @@ def plot_probe(probe: pd.DataFrame, output: Path):
 
 
 def main():
-    root = Path("results")
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--results", default="results")
+    args = parser.parse_args()
+    root = Path(args.results)
     output = root / "figures"
     output.mkdir(parents=True, exist_ok=True)
     runs_path = root / "runs.csv"
