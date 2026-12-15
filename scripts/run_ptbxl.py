@@ -19,6 +19,7 @@ from ecgstudy.utils import (
     init_result_ledgers,
     load_yaml,
     sha256_file,
+    set_seed,
     utc_timestamp,
     write_json_atomic,
 )
@@ -68,7 +69,6 @@ def main():
         for split, dataset in datasets.items()
     }
 
-    set_seed = __import__("ecgstudy.utils", fromlist=["set_seed"]).set_seed
     set_seed(args.seed)
     model = build_model(
         args.model, config, input_channels=12, num_classes=5, readout_mode="global"
