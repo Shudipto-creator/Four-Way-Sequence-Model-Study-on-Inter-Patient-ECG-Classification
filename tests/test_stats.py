@@ -1,0 +1,34 @@
+import numpy as np
+import pytest
+from ecgstudy.stats import (
+    bootstrap_metric_by_group, cluster_bootstrap_paired_macro_f1, fit_loglog_slope,
+)
+
+def test_patient_cluster_bootstrap_returns_finite_interval():
+    y = np.asarray([0, 1, 0, 1, 2, 3, 0, 2])
+    p = np.asarray([0, 1, 1, 1, 2, 3, 0, 2])
+    groups = np.asarray(["a", "a", "b", "b", "c", "c", "d", "d"])
+    result = bootstrap_metric_by_group(y, p, groups, n_resamples=100, seed=3)
+    assert result["n_groups"] == 4
+    assert result["ci_low"] <= result["estimate"] <= result["ci_high"]
+
+def test_paired_bootstrap_uses_the_same_resampled_groups():
+    y = np.asarray([0, 1, 0, 1, 2, 3, 0, 2])
+    p = np.asarray([0, 1, 1, 1, 2, 3, 0, 2])
+    result = cluster_bootstrap_paired_macro_f1(
+        y, p, p, np.asarray(["a", "a", "b", "b", "c", "c", "d", "d"]),
+        n_resamples=100, seed=2,
+    )
+    assert result["difference"] == pytest.approx(0.0)
+    assert result["ci_low"] == pytest.approx(0.0)
+    assert result["ci_high"] == pytest.approx(0.0)
+
+def test_loglog_slope_recovers_quadratic_scaling():
+    x = np.asarray([2, 4, 8, 16], dtype=float)
+    result = fit_loglog_slope(x, x**2)
+    assert result["slope"] == pytest.approx(2.0)
+    assert result["r_squared"] == pytest.approx(1.0)
+
+def test_loglog_slope_rejects_insufficient_values():
+    with pytest.raises(ValueError):
+        fit_loglog_slope([1], [2])
