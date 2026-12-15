@@ -1,0 +1,75 @@
+# configs/base.yaml : defaults for every experiment. Override in configs/exp_*.yaml.
+project: ecg-ssm-study
+seeds: [0, 1, 2, 3, 4]        # fixed before any run; use [0, 1, 2] only if compute forces it and say so
+tier: A                        # A, B, or C (see master prompt section 12); set after gate G4
+
+data:
+  mitbih:
+    sampling_rate: 360
+    lead_name: MLII            # select by name, never by index
+    exclude_records: [102, 104, 107, 217]
+    ds1: [101, 106, 108, 109, 112, 114, 115, 116, 118, 119, 122, 124, 201, 203, 205, 207, 208, 209, 215, 220, 223, 230]
+    ds2: [100, 103, 105, 111, 113, 117, 121, 123, 200, 202, 210, 212, 213, 214, 219, 221, 222, 228, 231, 232, 233, 234]
+    val_records_file: configs/val_records.txt
+    window_seconds: [0.8, 3, 6, 12]
+    bandpass_hz: [0.5, 40]
+    filter_order: 4
+    normalize: per_record_zscore
+    epoch_cap_N: 20000
+    classes: [N, S, V, F, Q]
+    macro_classes: [N, S, V, F]
+  ptbxl:
+    rates: [100, 500]
+    task: superclass_multilabel
+    train_folds: [1, 2, 3, 4, 5, 6, 7, 8]
+    val_fold: 9
+    test_fold: 10
+
+model:
+  d_model: 128
+  patch: 8
+  readout: center_plus_global   # center_plus_global (MIT-BIH), global (PTB-XL), query (probe)
+  head_dropout: 0.1
+  bidirectional: true
+  lstm: {layers: 2, hidden_per_direction: null}      # null = auto-match parameters
+  transformer: {layers: 4, heads: 4, ffn_mult: 4, attn_impl: fused}
+  mamba: {blocks: 4, d_state: 16, d_conv: 4, expand: 2}
+  hybrid: {blocks: 3, local_radius: 16, summary_tokens: 32, summary_pool: mean, gate: per_channel}
+  param_match_tolerance: 0.10    # hard limit 0.20
+
+train:
+  optimizer: adamw
+  weight_decay: 0.01
+  lr_grid: [1.0e-3, 5.0e-4, 2.0e-4]
+  lr_selection: {window_seconds: 3, seed: 0}
+  warmup_fraction: 0.05
+  schedule: cosine
+  grad_clip: 1.0
+  effective_batch: 128
+  max_epochs: 60
+  early_stop_patience: 10
+  early_stop_metric: val_macro_f1
+  loss: weighted_ce             # inverse frequency, mean 1, clipped at 20
+  class_weight_clip: 20
+  precision: auto               # bf16 if supported, else fp16 with GradScaler
+
+eval:
+  bootstrap_resamples: 2000
+  ci: 0.95
+  latency: {warmup: 20, runs: 100, batch_sizes: [1, 32]}
+  scaling_lengths_samples: [512, 1024, 2048, 4096, 8192, 16384, 32768, 65536, 131072]
+  slope_fit: largest_three_non_oom
+
+probe:
+  distances_beats: [2, 8, 32, 128, 512]
+  unseen_distance_beats: 1024
+  beat_seconds: 0.8
+  key_templates: {V: null, N: null}   # fill with fixed template records before G1
+  marker: flat_plus_spike
+  summary_pool_selection: probe_validation
+
+demo:
+  train_records: 2
+  test_records: 2
+  epochs: 2
+  max_minutes: 10
