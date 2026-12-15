@@ -37,7 +37,9 @@ def main():
     missing = required - set(runs.columns)
     if missing:
         raise ValueError(f"runs.csv is missing columns: {sorted(missing)}")
-    mitbih = runs.loc[runs["dataset"] == "MIT-BIH"].copy()
+    mitbih = runs.loc[
+        (runs["dataset"] == "MIT-BIH") & (runs["variant"] == "full")
+    ].copy()
     if mitbih.empty:
         print("No MIT-BIH runs found. Statistical comparisons were not generated.")
         return
