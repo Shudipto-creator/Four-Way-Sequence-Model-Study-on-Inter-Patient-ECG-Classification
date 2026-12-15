@@ -7,7 +7,10 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from ecgstudy.stats import cluster_bootstrap_seed_averaged_paired_accuracy_multiway
+from ecgstudy.stats import (
+    bootstrap_seed_averaged_accuracy_multiway,
+    cluster_bootstrap_seed_averaged_paired_accuracy_multiway,
+)
 from ecgstudy.utils import get_git_commit, utc_timestamp
 
 
@@ -158,6 +161,60 @@ def main():
 
     output = root / "statistics"
     output.mkdir(parents=True, exist_ok=True)
+
+    single_model_rows = []
+    for (protocol, distance, model_family_name, variant), _ in ledger.groupby(
+        ["protocol", "d_beats", "model_family", "variant"], dropna=False
+    ):
+        selected_rows = ledger.loc[
+            (ledger["protocol"].astype(str) == str(protocol))
+            & (pd.to_numeric(ledger["d_beats"], errors="coerce") == int(distance))
+            & (ledger["model_family"] == model_family_name)
+            & (ledger["variant"] == variant)
+        ]
+        seeds = sorted({int(value) for value in selected_rows["seed"].tolist()})
+        if not seeds:
+            continue
+        anchor_prediction = cache[
+            (str(protocol), int(distance), seeds[0], str(model_family_name), str(variant))
+        ]
+        predictions = {}
+        for run_seed in seeds:
+            current = cache[
+                (str(protocol), int(distance), run_seed, str(model_family_name), str(variant))
+            ]
+            verify_same_sequences(
+                anchor_prediction, current,
+                f"{protocol}, distance={distance}, {model_family_name}/{variant}, seed={run_seed}",
+            )
+            predictions[run_seed] = current["y_pred"].astype(np.int64)
+        interval = bootstrap_seed_averaged_accuracy_multiway(
+            anchor_prediction["y_true"].astype(np.int64),
+            predictions,
+            anchor_prediction["key_subject_groups"].astype(str),
+            anchor_prediction["filler_subject_groups"].astype(str),
+            n_resamples=args.resamples,
+            confidence=0.95,
+            seed=args.seed + int(distance)
+            + sum(ord(char) for char in str(model_family_name) + str(variant)),
+        )
+        single_model_rows.append({
+            "protocol": protocol,
+            "d_beats": int(distance),
+            "model": model_family_name,
+            "variant": variant,
+            "seed_ids": ",".join(str(value) for value in seeds),
+            **interval,
+            "timestamp": utc_timestamp(),
+            "git_commit": get_git_commit(),
+        })
+    if single_model_rows:
+        single_frame = pd.DataFrame(single_model_rows)
+        single_frame.to_csv(output / "probe_accuracy_seed_averaged.csv", index=False)
+        (output / "probe_accuracy_seed_averaged.md").write_text(
+            single_frame.to_markdown(index=False), encoding="utf-8"
+        )
+
     if not comparisons:
         print("No complete paired probe comparisons were available.")
         return
