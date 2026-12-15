@@ -1,0 +1,111 @@
+"""Central model factory and parameter-count checks."""
+from __future__ import annotations
+from typing import Any
+from torch import nn
+from ecgstudy.models.common import ECGSequenceClassifier
+from ecgstudy.models.hybrid import HybridEncoder
+from ecgstudy.models.lstm import BiLSTMEncoder
+from ecgstudy.models.mamba import MambaEncoder
+from ecgstudy.models.stem import PatchStem
+from ecgstudy.models.transformer import TransformerEncoder
+
+def _model_section(config: dict[str, Any] | None) -> dict[str, Any]:
+    if not config:
+        return {}
+    return config.get("model", config)
+
+def build_model(
+    name: str, config: dict[str, Any] | None = None,
+    input_channels: int = 1, num_classes: int = 5,
+    readout_mode: str | None = None, variant: str = "full",
+) -> ECGSequenceClassifier:
+    """Build one model using a common patch stem, readout, and classification head."""
+    cfg = _model_section(config)
+    d_model = int(cfg.get("d_model", 128))
+    patch = int(cfg.get("patch_size", cfg.get("patch", 8)))
+    dropout = float(cfg.get("dropout", cfg.get("head_dropout", 0.1)))
+    mode = readout_mode or cfg.get("readout", "center_plus_global")
+    stem = PatchStem(input_channels, d_model, patch)
+    key = name.lower().replace("-", "_")
+    if key in {"lstm", "bilstm", "bi_lstm"}:
+        args = cfg.get("lstm", {})
+        encoder = BiLSTMEncoder(
+            d_model, int(args.get("hidden_per_direction", 112)),
+            int(args.get("layers", 2)), dropout,
+        )
+        model_name = "BiLSTM"
+    elif key in {"transformer", "transformer_fused", "transformer_naive"}:
+        args = cfg.get("transformer", {})
+        backend = args.get("attention_backend", args.get("attn_impl", "sdpa"))
+        if key.endswith("naive"):
+            backend = "naive"
+        encoder = TransformerEncoder(
+            d_model, int(args.get("layers", 3)), int(args.get("heads", 4)),
+            int(args.get("ffn_multiplier", args.get("ffn_mult", 4))), dropout, backend,
+        )
+        model_name = "Transformer-" + backend
+    elif key in {"mamba", "bimamba"}:
+        args = cfg.get("mamba", {})
+        encoder = MambaEncoder(
+            d_model, int(args.get("layers", args.get("blocks", 5))),
+            int(args.get("d_state", 16)), int(args.get("d_conv", 4)),
+            float(args.get("expand", 2.0)), dropout,
+            str(args.get("implementation", "auto")),
+            bool(cfg.get("bidirectional", True)),
+        )
+        model_name = "Mamba"
+    elif key in {"hybrid", "gated_hybrid", "mamba_attention"}:
+        args = cfg.get("hybrid", {})
+        encoder = HybridEncoder(
+            d_model, int(args.get("layers", args.get("blocks", 3))),
+            int(args.get("d_state", 16)), int(args.get("d_conv", 4)),
+            float(args.get("mamba_expand", 1.0)),
+            int(args.get("attention_dim", 32)), int(args.get("attention_heads", 4)),
+            int(args.get("local_radius", 16)), int(args.get("summary_tokens", 32)),
+            str(args.get("summary_pool", "mean")), str(args.get("gate", "per_channel")),
+            dropout, str(args.get("implementation", "auto")), variant,
+        )
+        model_name = f"Hybrid-{variant}"
+    else:
+        raise ValueError(f"Unknown model name: {name}")
+    model = ECGSequenceClassifier(stem, encoder, d_model, num_classes, dropout, mode)
+    model.model_name = model_name
+    model.mamba_impl = getattr(encoder, "mamba_impl", "not_applicable")
+    model.attn_impl = (
+        "naive" if "naive" in model_name.lower()
+        else "sdpa" if "transformer" in model_name.lower()
+        else "local+summary" if "hybrid" in model_name.lower()
+        else "not_applicable"
+    )
+    return model
+
+def count_parameters(model: nn.Module, trainable_only: bool = True) -> int:
+    return sum(
+        parameter.numel() for parameter in model.parameters()
+        if not trainable_only or parameter.requires_grad
+    )
+
+def parameter_match_report(models: dict[str, nn.Module]) -> dict[str, Any]:
+    counts = {name: count_parameters(model) for name, model in models.items()}
+    if not counts:
+        raise ValueError("At least one model is required")
+    minimum, maximum = min(counts.values()), max(counts.values())
+    return {
+        "counts": counts,
+        "minimum": minimum,
+        "maximum": maximum,
+        "max_to_min_ratio": maximum / minimum if minimum else float("inf"),
+        "relative_spread": (maximum - minimum) / (sum(counts.values()) / len(counts)),
+    }
+
+def assert_parameter_match(
+    models: dict[str, nn.Module], tolerance: float = 0.10, hard_limit: float = 0.20
+) -> dict[str, Any]:
+    report = parameter_match_report(models)
+    spread = report["relative_spread"]
+    if spread > hard_limit:
+        raise AssertionError(
+            f"Parameter spread {spread:.1%} exceeds hard limit {hard_limit:.1%}: {report['counts']}"
+        )
+    report["within_target_tolerance"] = spread <= tolerance
+    return report
