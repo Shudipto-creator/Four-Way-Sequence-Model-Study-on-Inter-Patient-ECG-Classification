@@ -1,5 +1,7 @@
 """One-condition MIT-BIH experiment runner and synthetic CPU demo."""
 from __future__ import annotations
+import hashlib
+import json
 import time
 from pathlib import Path
 import numpy as np
@@ -10,7 +12,9 @@ from ecgstudy.data.datasets import EpochCappedSampler, MITBIHWindowDataset
 from ecgstudy.data.labels import AAMI_CLASSES
 from ecgstudy.data.splits import load_validation_records, resolve_mitbih_splits
 from ecgstudy.evaluate import evaluate_classifier, save_predictions
-from ecgstudy.models.factory import assert_parameter_match, build_model, count_parameters
+from ecgstudy.models.factory import (
+    assert_parameter_match, build_model, count_parameters, parameter_match_report,
+)
 from ecgstudy.train import Trainer, inverse_frequency_weights
 from ecgstudy.utils import (
     RUN_COLUMNS, append_csv_row, get_git_commit, get_hardware_info, init_result_ledgers,
@@ -20,9 +24,10 @@ from ecgstudy.utils import (
 
 def run_mitbih_condition(
     config_path: str | Path, model_name: str, window_seconds: float,
-    seed: int, variant: str = "full",
+    seed: int, variant: str = "full", override_path: str | Path | None = None,
+    experiment_tag: str | None = None,
 ) -> dict:
-    config = load_config_with_overrides(config_path)
+    config = load_config_with_overrides(config_path, override_path)
     data_cfg = config["data"]["mitbih"]
     protocol = config.get("protocol", "strict_subject")
     parameter_models = {
@@ -30,16 +35,25 @@ def run_mitbih_condition(
         for name in ("bilstm", "transformer", "mamba", "hybrid")
     }
     parameter_tolerance = float(config["model"]["parameter_match_tolerance"])
-    parameter_report = assert_parameter_match(
-        parameter_models, tolerance=parameter_tolerance,
-        hard_limit=float(config["model"]["parameter_match_hard_limit"]),
-    )
-    del parameter_models
-    if float(parameter_report["relative_spread"]) > parameter_tolerance:
-        raise RuntimeError(
-            f"Four-model parameter spread {parameter_report['relative_spread']:.4f} "
-            f"exceeds target {parameter_tolerance:.4f}."
+    if override_path is None and experiment_tag is None and variant == "full":
+        parameter_report = assert_parameter_match(
+            parameter_models, tolerance=parameter_tolerance,
+            hard_limit=float(config["model"]["parameter_match_hard_limit"]),
         )
+        if float(parameter_report["relative_spread"]) > parameter_tolerance:
+            raise RuntimeError(
+                f"Four-model parameter spread {parameter_report['relative_spread']:.4f} "
+                f"exceeds target {parameter_tolerance:.4f}."
+            )
+    else:
+        parameter_report = parameter_match_report(parameter_models)
+        parameter_report["within_target_tolerance"] = (
+            float(parameter_report["relative_spread"]) <= parameter_tolerance
+        )
+        parameter_report["note"] = (
+            "Parameter matching is not enforced for a deliberately changed ablation."
+        )
+    del parameter_models
     val_records = load_validation_records(data_cfg["validation_records_file"])
     split = resolve_mitbih_splits(protocol, val_records)
     index_path = Path(config["paths"]["processed_data"]) / f"mitbih_index_{protocol}.csv"
@@ -71,12 +85,23 @@ def run_mitbih_condition(
     val_loader = DataLoader(val_ds, batch_size=batch_size, shuffle=False)
     test_loader = DataLoader(test_ds, batch_size=batch_size, shuffle=False)
     epoch_normal_cap = int(data_cfg.get("epoch_cap_n", 20000))
-    class_weights = inverse_frequency_weights(
-        train_ds.labels, len(AAMI_CLASSES),
-        float(train_cfg.get("class_weight_clip", 20.0)),
-        normal_cap=epoch_normal_cap,
+    weighting = str(train_cfg.get("class_weighting", "inverse_frequency"))
+    if weighting == "inverse_frequency":
+        class_weights = inverse_frequency_weights(
+            train_ds.labels, len(AAMI_CLASSES),
+            float(train_cfg.get("class_weight_clip", 20.0)),
+            normal_cap=epoch_normal_cap,
+        )
+    elif weighting == "none":
+        class_weights = None
+    else:
+        raise ValueError("training.class_weighting must be inverse_frequency or none")
+    model_cfg = config["model"]
+    model = build_model(
+        model_name, config,
+        readout_mode=str(model_cfg.get("readout", "center_plus_global")),
+        variant=variant,
     )
-    model = build_model(model_name, config, readout_mode="center_plus_global", variant=variant)
     if (
         model_name.lower().replace("-", "_") in {"mamba", "bimamba", "hybrid", "gated_hybrid", "mamba_attention"}
         and model.mamba_impl == "fallback"
@@ -87,11 +112,11 @@ def run_mitbih_condition(
             "kernel. Set model.allow_slow_fallback_training=true only for an explicitly "
             "labelled slow-reference experiment."
         )
-    model_cfg = config["model"]
     hardware = get_hardware_info()
+    run_label = experiment_tag or variant
     run_id = (
         f"mitbih_{model_name.lower()}_{window_seconds:g}s_seed{seed}_"
-        f"{protocol}_{variant}"
+        f"{protocol}_{run_label}"
     )
     checkpoint_path = Path(config["paths"]["checkpoints"]) / f"{run_id}.pt"
     results_dir = Path(config["paths"]["results"])
@@ -99,7 +124,6 @@ def run_mitbih_condition(
     lr_file = Path("configs/learning_rates.json")
     if not lr_file.exists():
         raise FileNotFoundError("Learning rates have not been selected. Run scripts/select_learning_rates.py first.")
-    import json
     selected_lrs = json.loads(lr_file.read_text(encoding="utf-8"))
     lr_key = model_name.lower().replace("-", "_")
     if lr_key not in selected_lrs.get("models", {}):
@@ -120,10 +144,13 @@ def run_mitbih_condition(
     history_path = results_dir / "history" / f"{run_id}.csv"
     history_path.parent.mkdir(parents=True, exist_ok=True)
     pd.DataFrame(trained["history"]).to_csv(history_path, index=False)
-    config_hash = sha256_file(config_path)
+    config_payload = json.dumps(config, sort_keys=True, separators=(",", ":"), default=str)
+    config_hash = hashlib.sha256(config_payload.encode("utf-8")).hexdigest()
     write_json_atomic(results_dir / "metadata" / f"{run_id}.json", {
         "run_id": run_id, "git_commit": get_git_commit(), "config_sha256": config_hash,
-        "config": config, "protocol": protocol, "train_records": list(split.train_records),
+        "config_path": str(config_path), "override_path": str(override_path) if override_path else None,
+        "experiment_tag": experiment_tag, "config": config, "protocol": protocol,
+        "train_records": list(split.train_records),
         "validation_records": list(split.validation_records), "test_records": list(split.test_records),
         "parameter_match": parameter_report, "training": trained, "hardware": hardware,
         "checkpoint": str(checkpoint_path), "history": str(history_path),
@@ -136,7 +163,7 @@ def run_mitbih_condition(
     row = {
         "run_id": run_id, "timestamp": utc_timestamp(), "git_commit": get_git_commit(),
         "protocol": protocol, "dataset": "MIT-BIH", "task": "AAMI beat classification",
-        "model": model.model_name, "variant": variant, "window_s": window_seconds,
+        "model": model.model_name, "variant": run_label, "window_s": window_seconds,
         "sampling_rate_hz": int(data_cfg["sampling_rate"]),
         "length_samples": length_samples, "tokens": int(np.ceil(length_samples / patch)),
         "patch": patch, "seed": seed, "lr": selected_lr,
@@ -146,7 +173,6 @@ def run_mitbih_condition(
         "val_primary_metric": trained["best_val_macro_f1"],
         "test_macro_f1_4": metrics["macro_f1_4"],
         "test_macro_f1_5": metrics["macro_f1_5"],
-        "test_primary_metric": metrics["macro_f1_4"],
         "test_primary_metric": metrics["macro_f1_4"],
         "f1_N": f1["N"], "f1_S": f1["S"], "f1_V": f1["V"], "f1_F": f1["F"], "f1_Q": f1["Q"],
         "prec_S": precision["S"], "rec_S": recall["S"], "prec_V": precision["V"],
