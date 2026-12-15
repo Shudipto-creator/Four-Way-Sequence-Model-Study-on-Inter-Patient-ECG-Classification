@@ -157,7 +157,7 @@ def table_parameter_counts(config: dict, results: Path) -> pd.DataFrame:
     ])
 
 
-def table_main_results(runs: pd.DataFrame) -> pd.DataFrame:
+def table_main_results(runs: pd.DataFrame, results_root: Path) -> pd.DataFrame:
     if runs.empty:
         return pd.DataFrame()
     required = {"dataset", "variant", "model", "protocol", "window_s", "sampling_rate_hz", "test_primary_metric"}
@@ -174,7 +174,7 @@ def table_main_results(runs: pd.DataFrame) -> pd.DataFrame:
     )["test_primary_metric"].agg(
         seed_count="count", mean="mean", std="std"
     ).reset_index()
-    ci_path = Path("results/statistics/macro_f1_seed_averaged_ci.csv")
+    ci_path = results_root / "statistics" / "macro_f1_seed_averaged_ci.csv"
     if ci_path.is_file():
         ci = pd.read_csv(ci_path)
         mit = ci.loc[ci["protocol"].notna()].copy()
@@ -218,7 +218,7 @@ def main():
     write_table(table_datasets(config, root), output, "T1_datasets_and_splits")
     write_table(table_hyperparameters(config, root), output, "T2_hyperparameters")
     write_table(table_parameter_counts(config, root), output, "T3_parameter_counts")
-    write_table(table_main_results(runs), output, "T4_main_results")
+    write_table(table_main_results(runs, root), output, "T4_main_results")
     write_table(table_class_metrics(runs), output, "T5_per_class_metrics")
 
     paired_path = root / "statistics" / "paired_patient_bootstrap_seed_averaged.csv"
@@ -259,6 +259,11 @@ def main():
             ["model", "variant", "d_beats"], dropna=False
         )[["accuracy", "ci_low", "ci_high"]].agg(["count", "mean", "std"]).reset_index()
     write_table(probe_summary, output, "T9_recall_probe")
+    write_table(
+        read_csv(root / "statistics" / "probe_pairwise_accuracy.csv"),
+        output,
+        "T9b_paired_probe_differences",
+    )
 
     ablation_rows = runs.loc[
         (runs["dataset"] == "MIT-BIH") &
@@ -274,18 +279,21 @@ def main():
         ablations = pd.DataFrame()
     write_table(ablations, output, "T10_hybrid_ablations")
 
-    hypothesis_rows = [
-        ("H1", "Context gain", "Not evaluated", "Requires measured 0.8 s and 3 s or 12 s model runs and patient cluster intervals."),
-        ("H2", "Mamba versus Transformer context gap", "Not evaluated", "Requires complete multi length MIT BIH results."),
-        ("H3", "Scaling", "Not evaluated", "Requires completed synthetic latency and memory series with three distinct lengths."),
-        ("H4", "Exact recall", "Not evaluated", "Requires real probe training and test results."),
-        ("H5a", "Hybrid summary recall", "Not evaluated", "Requires hybrid and Transformer probe results."),
-        ("H5b", "Local only long distance recall", "Not evaluated", "Requires local only and Mamba probe results."),
-        ("H5c", "Hybrid versus Mamba at 12 seconds", "Not evaluated", "Requires matched 12 second MIT BIH results."),
-        ("H5d", "Hybrid efficiency slopes", "Not evaluated", "Requires completed Mamba and hybrid scaling fits."),
-    ]
-    write_table(pd.DataFrame(hypothesis_rows, columns=["hypothesis", "claim", "verdict", "evidence_required"]),
-                output, "T11_hypothesis_verdicts")
+    hypothesis_path = root / "statistics" / "hypothesis_verdicts.csv"
+    if hypothesis_path.is_file():
+        hypothesis_rows = pd.read_csv(hypothesis_path)
+    else:
+        hypothesis_rows = pd.DataFrame([
+            ("H1", "Context gain", "not_evaluated", "Requires matched window results and patient cluster intervals."),
+            ("H2", "Mamba versus Transformer context gap", "not_evaluated", "Requires multi length MIT BIH results."),
+            ("H3", "Sequence scaling", "not_evaluated", "Requires completed synthetic latency and memory series."),
+            ("H4", "Exact recall", "not_evaluated", "Requires paired probe predictions."),
+            ("H5a", "Full hybrid versus Transformer probe", "not_evaluated", "Requires paired probe predictions."),
+            ("H5b", "Local only hybrid versus Mamba probe", "not_evaluated", "Requires paired probe predictions."),
+            ("H5c", "Hybrid versus Mamba at 12 seconds", "not_evaluated", "Requires matched MIT BIH results."),
+            ("H5d", "Hybrid efficiency slopes", "not_evaluated", "Requires completed Mamba and hybrid scaling fits."),
+        ], columns=["hypothesis", "claim", "verdict", "evidence"])
+    write_table(hypothesis_rows, output, "T11_hypothesis_verdicts")
 
     gate_path = root / "gates" / "G4_compute_budget.json"
     hardware = get_hardware_info()
