@@ -35,8 +35,11 @@ def main():
         sampler=EpochCappedSampler(train_ds, int(data["epoch_cap_n"]), seed=0),
     )
     val_loader = DataLoader(val_ds, batch_size=batch, shuffle=False)
-    weights = inverse_frequency_weights(train_ds.labels, len(AAMI_CLASSES),
-                                         float(train_cfg["class_weight_clip"]))
+    weights = inverse_frequency_weights(
+        train_ds.labels, len(AAMI_CLASSES),
+        float(train_cfg["class_weight_clip"]),
+        normal_cap=int(data["epoch_cap_n"]),
+    )
     output = {
         "selected_at_utc": utc_timestamp(), "git_commit": get_git_commit(),
         "protocol": split.protocol, "validation_records": list(split.validation_records),
