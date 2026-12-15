@@ -10,6 +10,7 @@ import pandas as pd
 
 from ecgstudy.stats import (
     cluster_bootstrap_paired_macro_f1,
+    cluster_bootstrap_seed_averaged_metric,
     cluster_bootstrap_seed_averaged_paired_macro_f1,
     fit_loglog_slope,
 )
@@ -145,6 +146,42 @@ def main():
         )
     else:
         print("No matched multi-seed model pairs were available for seed averaged inference.")
+
+    single_model_rows = []
+    for (protocol, window, model_name), group in mitbih.groupby(
+        ["protocol", "window_s", "model"], dropna=False
+    ):
+        matched_seeds = sorted({int(value) for value in group["seed"].tolist()})
+        if not matched_seeds:
+            continue
+        anchor = cache[(protocol, float(window), matched_seeds[0], model_name)]
+        predictions = {}
+        for run_seed in matched_seeds:
+            current = cache[(protocol, float(window), run_seed, model_name)]
+            verify_aligned(anchor, current, f"{protocol}, {window}s, {model_name}, seed {run_seed}")
+            predictions[run_seed] = current["y_pred"]
+        result = cluster_bootstrap_seed_averaged_metric(
+            anchor["y_true"], predictions, anchor["subject_groups"],
+            labels=(0, 1, 2, 3), n_resamples=args.resamples, confidence=0.95,
+            seed=args.seed + sum(ord(char) for char in model_name)
+            + int(round(float(window) * 100)),
+        )
+        result.pop("seed_scores", None)
+        single_model_rows.append({
+            "protocol": protocol,
+            "window_s": window,
+            "model": model_name,
+            "seed_ids": ",".join(str(value) for value in matched_seeds),
+            **result,
+            "timestamp": utc_timestamp(),
+            "git_commit": get_git_commit(),
+        })
+    if single_model_rows:
+        single_frame = pd.DataFrame(single_model_rows)
+        single_frame.to_csv(output / "macro_f1_seed_averaged_ci.csv", index=False)
+        (output / "macro_f1_seed_averaged_ci.md").write_text(
+            single_frame.to_markdown(index=False), encoding="utf-8"
+        )
 
     efficiency_path = root / "efficiency.csv"
     if not efficiency_path.is_file():
