@@ -166,12 +166,14 @@ if [[ "$TIER" == "A" ]]; then
   python scripts/run_ablations.py --config "$CONFIG" --window 3 --seeds "${SEEDS[@]}" \
     --variants local_only summary_only no_gate mamba_only attention_only \
     --local-radii 8 32 64 --summary-tokens 8 128 --gates scalar --summary-pools max
-else
+elif [[ "$TIER" == "B" ]]; then
   python scripts/run_ablations.py --config "$CONFIG" --window 3 --seeds "${SEEDS[@]}" \
     --variants local_only summary_only no_gate mamba_only attention_only
 fi
 
-python scripts/run_registered_ablation_matrix.py --config "$CONFIG" --tier "$TIER" --seeds "${SEEDS[@]}"
+if [[ "$TIER" != "C" ]]; then
+  python scripts/run_registered_ablation_matrix.py --config "$CONFIG" --tier "$TIER" --seeds "${SEEDS[@]}"
+fi
 python scripts/statistical_analysis.py --results "$RESULTS_ROOT"
 python scripts/analyze_ablations.py --results "$RESULTS_ROOT"
 python scripts/make_tables.py --results "$RESULTS_ROOT" --config "$CONFIG"
