@@ -112,7 +112,11 @@ def main():
             ((h2["family_a"] == "mamba") & (h2["family_b"] == "transformer"))
             | ((h2["family_a"] == "transformer") & (h2["family_b"] == "mamba"))
         ].copy()
-        if selected.empty or not (selected["window_s"] == 12.0).any():
+        if (
+            selected.empty
+            or not {0.8, 12.0}.issubset(set(selected["window_s"].astype(float)))
+            or selected["window_s"].nunique() < 3
+        ):
             rows.append(verdict(
                 "not_evaluated",
                 "Matched 12 second Mamba and Transformer runs are not available.",
@@ -230,7 +234,10 @@ def main():
             far_pass = bool((far["ci_low"] > 0).all())
             if near_pass and far_pass:
                 status = "confirmed"
-            elif not far_pass and (far["ci_high"] < 0).any():
+            elif (
+                not far_pass
+                and (far["ci_high"] < 0).any()
+            ):
                 status = "rejected"
             else:
                 status = "partly_confirmed"
@@ -260,10 +267,20 @@ def main():
             status, evidence = "not_evaluated", "Full hybrid and Transformer paired probe data are missing."
         else:
             failures = full.loc[full["ci_high"] < 0]
-            status = "rejected" if not failures.empty else "confirmed"
+            positive = full.loc[full["ci_low"] > 0]
+            includes_zero = full.loc[
+                (full["ci_low"] <= 0) & (full["ci_high"] >= 0)
+            ]
+            if not failures.empty:
+                status = "rejected"
+            elif len(includes_zero) == len(full):
+                status = "confirmed"
+            else:
+                status = "partly_confirmed"
             evidence = (
-                f"Distances where full Hybrid is significantly worse: "
-                f"{failures['d_beats'].astype(int).tolist()}."
+                f"Intervals include zero at distances: {includes_zero['d_beats'].astype(int).tolist()}. "
+                f"Intervals entirely positive (hybrid better): {positive['d_beats'].astype(int).tolist()}. "
+                f"Intervals entirely negative (hybrid worse): {failures['d_beats'].astype(int).tolist()}."
             )
         rows.append(verdict(
             status, evidence, "H5a",
@@ -326,32 +343,45 @@ def main():
         "At 12 seconds, hybrid macro F1 is not worse than Mamba by more than 0.01",
     ))
 
-    # H5(d): compare sequence scaling slopes to Mamba.
+    # H5(d): compare slopes only within the same GPU, batch size and Mamba implementation.
     if slopes.empty:
         status, evidence = "not_evaluated", "No completed scaling slope fits are available."
     else:
         relevant = slopes.copy()
         relevant["family"] = relevant["model"].map(family)
-        mamba = relevant.loc[relevant["family"] == "mamba"]
-        hybrid = relevant.loc[relevant["family"] == "hybrid"]
+        match_fields = ["gpu", "batch", "mamba_impl"]
         differences = []
-        for measurement in ("latency_ms_median", "peak_mem_mb"):
-            m = mamba.loc[mamba["measurement"] == measurement, "slope"]
-            h = hybrid.loc[hybrid["measurement"] == measurement, "slope"]
-            if m.empty or h.empty:
-                continue
-            differences.append((measurement, abs(float(m.iloc[0]) - float(h.iloc[0]))))
-        if len(differences) < 2:
-            status, evidence = "not_evaluated", "Both latency and memory slopes are required for Mamba and hybrid."
-        elif all(value <= 0.25 for _, value in differences):
-            status = "confirmed"
-            evidence = str(differences)
-        elif all(value > 0.25 for _, value in differences):
-            status = "rejected"
-            evidence = str(differences)
+        for keys, group in relevant.groupby(match_fields, dropna=False):
+            mamba = group.loc[group["family"] == "mamba"]
+            hybrid = group.loc[group["family"] == "hybrid"]
+            for measurement in ("latency_ms_median", "peak_mem_mb"):
+                m_values = mamba.loc[mamba["measurement"] == measurement, "slope"]
+                h_values = hybrid.loc[hybrid["measurement"] == measurement, "slope"]
+                if m_values.empty or h_values.empty:
+                    continue
+                differences.append({
+                    "gpu": keys[0],
+                    "batch": keys[1],
+                    "mamba_impl": keys[2],
+                    "measurement": measurement,
+                    "absolute_slope_difference": abs(
+                        float(m_values.iloc[0]) - float(h_values.iloc[0])
+                    ),
+                })
+        available_measurements = {
+            item["measurement"] for item in differences
+        }
+        if available_measurements != {"latency_ms_median", "peak_mem_mb"}:
+            status, evidence = (
+                "not_evaluated",
+                "Matched Mamba and hybrid latency and memory slopes on the same hardware are required.",
+            )
+        elif all(item["absolute_slope_difference"] <= 0.25 for item in differences):
+            status, evidence = "confirmed", str(differences)
+        elif all(item["absolute_slope_difference"] > 0.25 for item in differences):
+            status, evidence = "rejected", str(differences)
         else:
-            status = "partly_confirmed"
-            evidence = str(differences)
+            status, evidence = "partly_confirmed", str(differences)
     rows.append(verdict(
         status, evidence, "H5d",
         "Hybrid latency and memory slopes are within 0.25 of Mamba slopes",
