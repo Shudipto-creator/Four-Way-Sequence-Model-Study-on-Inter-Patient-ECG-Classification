@@ -104,12 +104,12 @@ def init_result_ledgers(results_dir: str | Path) -> None:
     ledgers = {
         "runs.csv": [
             "run_id", "timestamp", "git_commit", "protocol", "dataset", "task", "model",
-            "variant", "window_s", "length_samples", "tokens", "patch", "seed", "lr",
+            "variant", "window_s", "sampling_rate_hz", "length_samples", "tokens", "patch", "seed", "lr",
             "effective_batch", "params", "epochs_run", "best_epoch", "val_macro_f1",
-            "test_macro_f1_4", "test_macro_f1_5", "f1_N", "f1_S", "f1_V", "f1_F", "f1_Q",
+            "test_macro_f1_4", "test_macro_f1_5", "test_primary_metric", "f1_N", "f1_S", "f1_V", "f1_F", "f1_Q",
             "prec_S", "rec_S", "prec_V", "rec_V", "test_auroc", "train_time_s",
             "epoch_time_s", "gpu", "precision_mode", "mamba_impl", "attn_impl",
-            "epoch_cap_N", "notes"
+            "epoch_cap_N", "config_sha256", "notes"
         ],
         "efficiency.csv": [
             "model", "attn_backend", "mode", "length_samples", "tokens", "batch",
