@@ -14,3 +14,6 @@ def test_hybrid_gate_is_bounded_and_shapes_are_preserved():
     assert output.shape == x.shape
     assert torch.all(aux["gate"] >= 0)
     assert torch.all(aux["gate"] <= 1)
+    assert torch.isfinite(output).all()
+    assert set(aux["mamba_delta"]) == {"delta_forward", "delta_backward"}
+    assert aux["mamba_delta"]["delta_forward"].shape[:2] == x.shape[:2]
