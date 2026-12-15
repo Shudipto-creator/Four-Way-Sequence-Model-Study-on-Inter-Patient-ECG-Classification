@@ -87,7 +87,6 @@ class RecallProbeDataset(Dataset):
             "distance_beats": self.distance,
             "key_record": int(key_record),
             "key_sample": int(key_sample),
-            "split": "test" if False else "",
         }
         return x, y, metadata
 
