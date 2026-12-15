@@ -22,10 +22,11 @@ def inverse_frequency_weights(labels, num_classes: int = 5, clip: float = 20.0) 
     weights = np.clip(weights, 0.0, clip)
     return torch.tensor(weights, dtype=torch.float32)
 
-def _batch_parts(batch):
-    if len(batch) == 2:
-        return batch[0], batch[1]
-    return batch[0], batch[1]
+def _unpack_batch(batch):
+    x, y = batch[0], batch[1]
+    metadata = batch[2] if len(batch) > 2 else None
+    center = metadata.get("center_sample") if isinstance(metadata, dict) else None
+    return x, y, center
 
 class Trainer:
     def __init__(
@@ -51,8 +52,8 @@ class Trainer:
         if precision not in {"auto", "fp32", "bf16", "fp16"}:
             raise ValueError("precision must be auto, fp32, bf16, or fp16")
         self.precision_mode = self._select_precision(precision)
-        self.scaler = torch.cuda.amp.GradScaler(
-            enabled=self.device.type == "cuda" and self.precision_mode == "fp16"
+        self.scaler = torch.amp.GradScaler(
+            "cuda", enabled=self.device.type == "cuda" and self.precision_mode == "fp16"
         )
 
     def _select_precision(self, requested: str) -> str:
@@ -77,11 +78,13 @@ class Trainer:
         self.model.eval()
         losses, targets, predictions = [], [], []
         for batch in loader:
-            x, y = _batch_parts(batch)
+            x, y, center = _unpack_batch(batch)
             x = x.to(self.device, non_blocking=True)
             y = y.to(self.device, non_blocking=True)
+            if center is not None:
+                center = center.to(self.device, non_blocking=True)
             with self._autocast():
-                logits = self.model(x)
+                logits = self.model(x, center_sample=center)
                 loss = self.criterion(logits.float(), y)
             losses.append(float(loss.item()))
             targets.append(y.cpu().numpy())
@@ -98,13 +101,17 @@ class Trainer:
     ) -> dict:
         if len(train_loader) == 0:
             raise ValueError("Training loader has no batches")
-        total_steps = max(1, epochs * math.ceil(len(train_loader) / self.accumulation_steps))
+        batches_per_epoch = len(train_loader)
+        updates_per_epoch = math.ceil(batches_per_epoch / self.accumulation_steps)
+        total_steps = max(1, epochs * updates_per_epoch)
         warmup_steps = max(1, int(total_steps * self.warmup_fraction))
+
         def schedule(step):
             if step < warmup_steps:
                 return float(step + 1) / warmup_steps
             progress = min(1.0, (step - warmup_steps) / max(1, total_steps - warmup_steps))
             return 0.5 * (1.0 + math.cos(math.pi * progress))
+
         scheduler = torch.optim.lr_scheduler.LambdaLR(self.optimizer, schedule)
         best_score, best_epoch, stale = -float("inf"), 0, 0
         best_state = None
@@ -121,13 +128,17 @@ class Trainer:
             loss_sum, samples_seen = 0.0, 0
             batches = len(train_loader)
             for batch_index, batch in enumerate(train_loader):
-                x, y = _batch_parts(batch)
+                x, y, center = _unpack_batch(batch)
                 x = x.to(self.device, non_blocking=True)
                 y = y.to(self.device, non_blocking=True)
+                if center is not None:
+                    center = center.to(self.device, non_blocking=True)
+                group_start = (batch_index // self.accumulation_steps) * self.accumulation_steps
+                group_size = min(self.accumulation_steps, batches - group_start)
                 with self._autocast():
-                    logits = self.model(x)
+                    logits = self.model(x, center_sample=center)
                     loss = self.criterion(logits.float(), y)
-                    scaled_loss = loss / self.accumulation_steps
+                    scaled_loss = loss / group_size
                 self.scaler.scale(scaled_loss).backward()
                 is_step = ((batch_index + 1) % self.accumulation_steps == 0) or (batch_index + 1 == batches)
                 if is_step:

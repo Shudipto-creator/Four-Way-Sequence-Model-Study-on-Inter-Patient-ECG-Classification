@@ -14,17 +14,24 @@ def predict_classifier(model, loader, device: str | torch.device = "auto") -> di
     targets, predictions, probabilities = [], [], []
     records, groups, samples = [], [], []
     for batch in loader:
-        x, y, metadata = batch
+        x, y = batch[0], batch[1]
+        metadata = batch[2] if len(batch) > 2 else {}
+        center = metadata.get("center_sample") if isinstance(metadata, dict) else None
         x = x.to(device, non_blocking=True)
-        logits = model(x)
+        if center is not None:
+            center = center.to(device, non_blocking=True)
+        logits = model(x, center_sample=center)
         prob = torch.softmax(logits.float(), dim=-1)
-        targets.append(y.numpy())
+        targets.append(y.cpu().numpy())
         predictions.append(prob.argmax(dim=-1).cpu().numpy())
         probabilities.append(prob.cpu().numpy())
         if isinstance(metadata, dict):
-            records.extend(np.asarray(metadata["record"]).tolist())
-            groups.extend([str(x) for x in metadata["subject_group"]])
-            samples.extend(np.asarray(metadata["sample"]).tolist())
+            if "record" in metadata:
+                records.extend(np.asarray(metadata["record"]).tolist())
+            if "subject_group" in metadata:
+                groups.extend([str(value) for value in metadata["subject_group"]])
+            if "sample" in metadata:
+                samples.extend(np.asarray(metadata["sample"]).tolist())
     return {
         "y_true": np.concatenate(targets),
         "y_pred": np.concatenate(predictions),
@@ -43,8 +50,7 @@ def save_predictions(path: str | Path, outputs: dict) -> None:
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
     np.savez_compressed(
-        target,
-        y_true=outputs["y_true"], y_pred=outputs["y_pred"],
+        target, y_true=outputs["y_true"], y_pred=outputs["y_pred"],
         probabilities=outputs["probabilities"], records=outputs["records"],
         subject_groups=outputs["subject_groups"], samples=outputs["samples"],
     )
