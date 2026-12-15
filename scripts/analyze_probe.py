@@ -1,0 +1,171 @@
+"""Paired, subject-clustered comparisons for the synthetic exact-recall probe."""
+from __future__ import annotations
+
+import argparse
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+from ecgstudy.stats import cluster_bootstrap_seed_averaged_paired_accuracy
+from ecgstudy.utils import get_git_commit, utc_timestamp
+
+
+def model_family(name: str) -> str:
+    value = str(name).lower()
+    if "hybrid" in value:
+        return "hybrid"
+    if "transformer" in value:
+        return "transformer"
+    if "mamba" in value:
+        return "mamba"
+    if "bilstm" in value or "lstm" in value:
+        return "bilstm"
+    return value
+
+
+def load_prediction(row: pd.Series) -> dict:
+    path = Path(str(row["predictions_file"]))
+    if not path.is_file():
+        raise FileNotFoundError(f"Missing probe prediction file: {path}")
+    with np.load(path, allow_pickle=False) as archive:
+        required = {
+            "y_true", "y_pred", "subject_groups", "key_records", "key_samples"
+        }
+        missing = required - set(archive.files)
+        if missing:
+            raise ValueError(f"{path} lacks arrays: {sorted(missing)}")
+        return {name: archive[name].copy() for name in required}
+
+
+def verify_same_sequences(reference: dict, candidate: dict, context: str) -> None:
+    for field in ("y_true", "subject_groups", "key_records", "key_samples"):
+        if not np.array_equal(reference[field], candidate[field]):
+            raise ValueError(f"Probe sequences are not aligned for {context}: {field}")
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--results", default="results")
+    parser.add_argument("--resamples", type=int, default=2000)
+    parser.add_argument("--seed", type=int, default=20261216)
+    args = parser.parse_args()
+
+    root = Path(args.results)
+    ledger_path = root / "probe.csv"
+    if not ledger_path.is_file():
+        print("probe.csv is missing. No paired probe analysis was generated.")
+        return
+    ledger = pd.read_csv(ledger_path)
+    required = {
+        "run_id", "model", "variant", "protocol", "d_beats", "seed",
+        "predictions_file", "config_sha256",
+    }
+    missing = required - set(ledger.columns)
+    if missing:
+        raise ValueError(f"probe.csv is missing fields: {sorted(missing)}")
+    if ledger.empty:
+        print("probe.csv has no measured rows.")
+        return
+
+    ledger = ledger.copy()
+    ledger["model_family"] = ledger["model"].map(model_family)
+    cache = {}
+    for _, row in ledger.iterrows():
+        key = (
+            str(row["protocol"]),
+            int(row["d_beats"]),
+            int(row["seed"]),
+            str(row["model_family"]),
+            str(row["variant"]),
+        )
+        if key in cache:
+            raise ValueError(f"Duplicate probe row for {key}")
+        cache[key] = load_prediction(row)
+
+    comparisons = []
+    grouped = ledger.groupby(["protocol", "d_beats"], dropna=False)
+    comparison_specs = [
+        ("transformer", "full", "mamba", "full", "H4, Transformer versus Mamba"),
+        ("hybrid", "full", "transformer", "full", "H5a, full Hybrid versus Transformer"),
+        ("hybrid", "local_only", "mamba", "full", "H5b, local only Hybrid versus Mamba"),
+        ("hybrid", "summary_only", "transformer", "full", "summary only Hybrid versus Transformer"),
+        ("hybrid", "no_gate", "mamba", "full", "no gate Hybrid versus Mamba"),
+        ("hybrid", "mamba_only", "mamba", "full", "Mamba only Hybrid versus Mamba"),
+        ("hybrid", "attention_only", "transformer", "full", "attention only Hybrid versus Transformer"),
+    ]
+
+    for (protocol, distance), group in grouped:
+        present = {
+            (row["model_family"], row["variant"], int(row["seed"]))
+            for _, row in group.iterrows()
+        }
+        for family_a, variant_a, family_b, variant_b, label in comparison_specs:
+            seeds_a = {
+                seed for family, variant, seed in present
+                if family == family_a and variant == variant_a
+            }
+            seeds_b = {
+                seed for family, variant, seed in present
+                if family == family_b and variant == variant_b
+            }
+            matched = sorted(seeds_a & seeds_b)
+            if not matched:
+                continue
+            predictions_a, predictions_b = {}, {}
+            anchor = cache[(protocol, int(distance), matched[0], family_a, variant_a)]
+            for run_seed in matched:
+                output_a = cache[(protocol, int(distance), run_seed, family_a, variant_a)]
+                output_b = cache[(protocol, int(distance), run_seed, family_b, variant_b)]
+                verify_same_sequences(
+                    anchor, output_a,
+                    f"{protocol}, distance={distance}, {family_a}/{variant_a}, seed={run_seed}",
+                )
+                verify_same_sequences(
+                    anchor, output_b,
+                    f"{protocol}, distance={distance}, {family_b}/{variant_b}, seed={run_seed}",
+                )
+                predictions_a[run_seed] = output_a["y_pred"].astype(np.int64)
+                predictions_b[run_seed] = output_b["y_pred"].astype(np.int64)
+            result = cluster_bootstrap_seed_averaged_paired_accuracy(
+                anchor["y_true"].astype(np.int64),
+                predictions_a,
+                predictions_b,
+                anchor["subject_groups"].astype(str),
+                n_resamples=args.resamples,
+                confidence=0.95,
+                seed=args.seed + int(distance)
+                + sum(ord(char) for char in label),
+            )
+            comparisons.append({
+                "protocol": protocol,
+                "d_beats": int(distance),
+                "comparison": label,
+                "model_a": family_a,
+                "variant_a": variant_a,
+                "model_b": family_b,
+                "variant_b": variant_b,
+                "seed_ids": ",".join(str(value) for value in matched),
+                **result,
+                "timestamp": utc_timestamp(),
+                "git_commit": get_git_commit(),
+            })
+
+    output = root / "statistics"
+    output.mkdir(parents=True, exist_ok=True)
+    if not comparisons:
+        print("No complete paired probe comparisons were available.")
+        return
+    frame = pd.DataFrame(comparisons)
+    frame.to_csv(output / "probe_pairwise_accuracy.csv", index=False)
+    (output / "probe_pairwise_accuracy.md").write_text(
+        frame.to_markdown(index=False), encoding="utf-8"
+    )
+    print(
+        f"Saved {len(frame)} paired sequence comparisons. "
+        "Each interval resamples key subject groups and averages the matched seeds."
+    )
+
+
+if __name__ == "__main__":
+    main()
