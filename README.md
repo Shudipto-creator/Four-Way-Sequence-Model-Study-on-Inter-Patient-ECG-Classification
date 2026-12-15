@@ -159,3 +159,22 @@ See docs/references.bib and docs/literature_notes.md. References with unverified
 | Single-batch overfit and GPU gates | Scripts added, not run |
 | Full MIT-BIH and PTB-XL experiments | Not run |
 | Empirical report results | Not available yet |
+
+
+## Compute-budget gate
+
+After preprocessing, run the measured one-epoch baseline for all four models:
+
+~~~bash
+python scripts/check_parameter_match.py
+python scripts/single_batch_overfit.py
+python scripts/measure_baseline.py
+~~~
+
+Inspect results/gates/G4_compute_budget.json, record the tier estimate and rationale in docs/decisions.md, then approve the tier explicitly:
+
+~~~bash
+python scripts/approve_compute_tier.py --tier C --reason "Document the measured time and memory budget here."
+~~~
+
+The full orchestration command checks that the G4 approved tier matches its argument. It also reruns the parameter check and training-only overfit gate before launching the experiment matrix.
