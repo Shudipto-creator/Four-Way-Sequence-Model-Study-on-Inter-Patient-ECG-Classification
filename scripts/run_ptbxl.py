@@ -75,7 +75,7 @@ def main():
     )
     if (
         args.model in {"mamba", "hybrid"}
-        and model.mamba_impl != "kernel"
+        and model.mamba_impl == "fallback"
         and not bool(config["model"].get("allow_slow_fallback_training", False))
     ):
         raise RuntimeError(
