@@ -1,13 +1,18 @@
-"""Paired patient-clustered bootstrap comparisons from saved MIT-BIH predictions."""
+"""Patient clustered model comparisons and sequence scaling analysis."""
 from __future__ import annotations
 
+import argparse
 import itertools
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
-from ecgstudy.stats import cluster_bootstrap_paired_macro_f1, fit_loglog_slope
+from ecgstudy.stats import (
+    cluster_bootstrap_paired_macro_f1,
+    cluster_bootstrap_seed_averaged_paired_macro_f1,
+    fit_loglog_slope,
+)
 from ecgstudy.utils import get_git_commit, utc_timestamp
 
 
@@ -26,14 +31,27 @@ def load_prediction(path: Path):
         }
 
 
+def verify_aligned(reference: dict, candidate: dict, context: str):
+    if not np.array_equal(reference["y_true"], candidate["y_true"]):
+        raise ValueError(f"Targets are not aligned: {context}")
+    if not np.array_equal(reference["subject_groups"], candidate["subject_groups"]):
+        raise ValueError(f"Patient groups are not aligned: {context}")
+
+
 def main():
-    root = Path("results")
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--results", default="results")
+    parser.add_argument("--resamples", type=int, default=2000)
+    parser.add_argument("--seed", type=int, default=20261215)
+    args = parser.parse_args()
+
+    root = Path(args.results)
     run_path = root / "runs.csv"
     if not run_path.is_file():
         print("No run ledger found. Statistical comparisons were not generated.")
         return
     runs = pd.read_csv(run_path)
-    required = {"run_id", "dataset", "protocol", "model", "window_s", "seed"}
+    required = {"run_id", "dataset", "protocol", "model", "variant", "window_s", "seed"}
     missing = required - set(runs.columns)
     if missing:
         raise ValueError(f"runs.csv is missing columns: {sorted(missing)}")
@@ -41,96 +59,135 @@ def main():
         (runs["dataset"] == "MIT-BIH") & (runs["variant"] == "full")
     ].copy()
     if mitbih.empty:
-        print("No MIT-BIH runs found. Statistical comparisons were not generated.")
+        print("No full MIT-BIH runs found. Statistical comparisons were not generated.")
         return
 
     prediction_root = root / "preds"
-    records = []
+    cache = {}
+    per_seed_rows = []
     group_fields = ["protocol", "window_s", "seed"]
     for group_key, group in mitbih.groupby(group_fields, dropna=False):
         by_model = {}
         for _, row in group.iterrows():
-            prediction_path = prediction_root / f"{row['run_id']}.npz"
-            by_model[str(row["model"])] = load_prediction(prediction_path)
+            model_name = str(row["model"])
+            prediction = load_prediction(prediction_root / f"{row['run_id']}.npz")
+            if model_name in by_model:
+                raise ValueError(f"Duplicate full model rows for {group_key}, {model_name}")
+            by_model[model_name] = prediction
+            cache[(group_key[0], float(group_key[1]), int(group_key[2]), model_name)] = prediction
         for (model_a, output_a), (model_b, output_b) in itertools.combinations(
             sorted(by_model.items()), 2
         ):
-            a, b = output_a, output_b
-            if not np.array_equal(a["y_true"], b["y_true"]):
-                raise ValueError(
-                    f"Targets are not aligned for {group_key}: {model_a} vs {model_b}"
-                )
-            if not np.array_equal(a["subject_groups"], b["subject_groups"]):
-                raise ValueError(
-                    f"Patient groups are not aligned for {group_key}: {model_a} vs {model_b}"
-                )
+            verify_aligned(output_a, output_b, f"{group_key}: {model_a} vs {model_b}")
             result = cluster_bootstrap_paired_macro_f1(
-                a["y_true"], a["y_pred"], b["y_pred"], a["subject_groups"],
-                labels=(0, 1, 2, 3), n_resamples=2000, confidence=0.95,
-                seed=int(group_key[2]) + sum(ord(char) for char in model_a + model_b),
+                output_a["y_true"], output_a["y_pred"], output_b["y_pred"],
+                output_a["subject_groups"], labels=(0, 1, 2, 3),
+                n_resamples=args.resamples, confidence=0.95,
+                seed=args.seed + int(group_key[2]) + sum(ord(c) for c in model_a + model_b),
             )
-            records.append({
-                "protocol": group_key[0],
-                "window_s": group_key[1],
-                "seed": group_key[2],
-                "model_a": model_a,
-                "model_b": model_b,
-                **result,
-                "timestamp": utc_timestamp(),
-                "git_commit": get_git_commit(),
+            per_seed_rows.append({
+                "protocol": group_key[0], "window_s": group_key[1], "seed": group_key[2],
+                "model_a": model_a, "model_b": model_b, **result,
+                "timestamp": utc_timestamp(), "git_commit": get_git_commit(),
             })
 
-    if not records:
-        print("No aligned model pairs were available.")
-        return
     output = root / "statistics"
     output.mkdir(parents=True, exist_ok=True)
-    frame = pd.DataFrame(records)
-    frame.to_csv(output / "paired_patient_bootstrap.csv", index=False)
-    (output / "paired_patient_bootstrap.md").write_text(
-        frame.to_markdown(index=False), encoding="utf-8"
-    )
-    print(
-        f"Saved {len(frame)} paired patient-cluster bootstrap comparisons. "
-        "Intervals are per-seed and unadjusted for multiple pairwise tests."
-    )
+    if per_seed_rows:
+        per_seed = pd.DataFrame(per_seed_rows)
+        per_seed.to_csv(output / "paired_patient_bootstrap_per_seed.csv", index=False)
+        (output / "paired_patient_bootstrap_per_seed.md").write_text(
+            per_seed.to_markdown(index=False), encoding="utf-8"
+        )
+
+    seed_averaged_rows = []
+    for (protocol, window), group in mitbih.groupby(["protocol", "window_s"], dropna=False):
+        models = sorted(group["model"].astype(str).unique())
+        for model_a, model_b in itertools.combinations(models, 2):
+            seeds_a = {
+                int(seed) for seed in group.loc[group["model"] == model_a, "seed"].tolist()
+            }
+            seeds_b = {
+                int(seed) for seed in group.loc[group["model"] == model_b, "seed"].tolist()
+            }
+            matched_seeds = sorted(seeds_a & seeds_b)
+            if not matched_seeds:
+                continue
+            anchor = cache[(protocol, float(window), matched_seeds[0], model_a)]
+            predictions_a, predictions_b = {}, {}
+            for run_seed in matched_seeds:
+                output_a = cache[(protocol, float(window), run_seed, model_a)]
+                output_b = cache[(protocol, float(window), run_seed, model_b)]
+                verify_aligned(anchor, output_a, f"{protocol}, {window}s, {model_a}, seed {run_seed}")
+                verify_aligned(anchor, output_b, f"{protocol}, {window}s, {model_b}, seed {run_seed}")
+                predictions_a[run_seed] = output_a["y_pred"]
+                predictions_b[run_seed] = output_b["y_pred"]
+            result = cluster_bootstrap_seed_averaged_paired_macro_f1(
+                anchor["y_true"], predictions_a, predictions_b, anchor["subject_groups"],
+                labels=(0, 1, 2, 3), n_resamples=args.resamples, confidence=0.95,
+                seed=args.seed + sum(ord(c) for c in model_a + model_b) + int(round(float(window) * 100)),
+            )
+            seed_averaged_rows.append({
+                "protocol": protocol, "window_s": window,
+                "model_a": model_a, "model_b": model_b,
+                "seed_ids": ",".join(str(value) for value in matched_seeds),
+                **result, "timestamp": utc_timestamp(), "git_commit": get_git_commit(),
+            })
+    if seed_averaged_rows:
+        averaged = pd.DataFrame(seed_averaged_rows)
+        averaged.to_csv(output / "paired_patient_bootstrap_seed_averaged.csv", index=False)
+        (output / "paired_patient_bootstrap_seed_averaged.md").write_text(
+            averaged.to_markdown(index=False), encoding="utf-8"
+        )
+        print(
+            f"Saved {len(averaged)} seed averaged paired patient bootstrap comparisons. "
+            "Each resample uses the same patient clusters for both models and all matched seeds."
+        )
+    else:
+        print("No matched multi-seed model pairs were available for seed averaged inference.")
 
     efficiency_path = root / "efficiency.csv"
-    if efficiency_path.is_file():
-        efficiency = pd.read_csv(efficiency_path)
-        if "status" in efficiency.columns:
-            efficiency = efficiency.loc[efficiency["status"] == "completed"]
-        efficiency = efficiency.loc[efficiency["mode"] == "synthetic"]
-        fits = []
-        grouping = ["model", "attn_backend", "mamba_impl", "gpu", "batch"]
-        for keys, group in efficiency.groupby(grouping, dropna=False):
-            group = group.sort_values("tokens")
-            for measurement in ("latency_ms_median", "peak_mem_mb"):
-                valid = group.loc[
-                    np.isfinite(pd.to_numeric(group[measurement], errors="coerce"))
-                    & (pd.to_numeric(group[measurement], errors="coerce") > 0)
-                ].tail(3)
-                if len(valid) < 3:
-                    continue
-                fit = fit_loglog_slope(valid["tokens"], valid[measurement])
-                fits.append({
-                    **dict(zip(grouping, keys)),
-                    "measurement": measurement,
-                    **fit,
-                    "timestamp": utc_timestamp(),
-                    "git_commit": get_git_commit(),
-                })
-        if fits:
-            fit_frame = pd.DataFrame(fits)
-            fit_frame.to_csv(output / "scaling_law_fits.csv", index=False)
-            (output / "scaling_law_fits.md").write_text(
-                fit_frame.to_markdown(index=False), encoding="utf-8"
-            )
-            print(f"Saved {len(fit_frame)} log-log scaling fits using up to the three largest completed points.")
-        else:
-            print("No three-point completed efficiency series was available for scaling fits.")
+    if not efficiency_path.is_file():
+        print("No efficiency.csv found. Scaling law fits were not generated.")
+        return
+    efficiency = pd.read_csv(efficiency_path)
+    if "status" in efficiency.columns:
+        efficiency = efficiency.loc[efficiency["status"] == "completed"]
+    efficiency = efficiency.loc[efficiency["mode"] == "synthetic"].copy()
+    if efficiency.empty:
+        print("No completed synthetic efficiency rows were found.")
+        return
+
+    fits = []
+    grouping = ["model", "attn_backend", "mamba_impl", "gpu", "batch"]
+    for keys, group in efficiency.groupby(grouping, dropna=False):
+        for measurement in ("latency_ms_median", "peak_mem_mb"):
+            numeric = pd.to_numeric(group[measurement], errors="coerce")
+            valid = group.loc[np.isfinite(numeric) & (numeric > 0)].copy()
+            if valid.empty:
+                continue
+            valid[measurement] = pd.to_numeric(valid[measurement], errors="coerce")
+            # Collapse repeated measurements at each length before selecting the three
+            # largest distinct sequence lengths for the registered log-log fit.
+            by_length = valid.groupby("tokens", as_index=False)[measurement].median()
+            by_length = by_length.sort_values("tokens").tail(3)
+            if len(by_length) < 3:
+                continue
+            fit = fit_loglog_slope(by_length["tokens"], by_length[measurement])
+            fits.append({
+                **dict(zip(grouping, keys)),
+                "measurement": measurement, **fit,
+                "timestamp": utc_timestamp(), "git_commit": get_git_commit(),
+            })
+    if fits:
+        fit_frame = pd.DataFrame(fits)
+        fit_frame.to_csv(output / "scaling_law_fits.csv", index=False)
+        (output / "scaling_law_fits.md").write_text(
+            fit_frame.to_markdown(index=False), encoding="utf-8"
+        )
+        print(f"Saved {len(fit_frame)} scaling fits, each using three distinct sequence lengths.")
     else:
-        print("No efficiency.csv found. Scaling-law fits were not generated.")
+        print("No three length scaling series were available.")
 
 
 if __name__ == "__main__":
