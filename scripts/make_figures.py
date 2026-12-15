@@ -21,18 +21,18 @@ def plot_mitbih_context(runs: pd.DataFrame, output: Path):
     if subset.empty:
         print("F6 not generated: no measured MIT-BIH four-class macro F1 rows.")
         return
-    grouped = subset.groupby(["protocol", "model", "window_s"])["test_macro_f1_4"].agg(
+    grouped = subset.groupby(["protocol", "model", "variant", "window_s"])["test_macro_f1_4"].agg(
         ["mean", "std"]
     ).reset_index()
     fig, ax = plt.subplots(figsize=(7.2, 4.6))
     markers = ["o", "s", "^", "D", "v", "P"]
-    for marker, ((protocol, model), group) in zip(
-        markers, grouped.groupby(["protocol", "model"])
+    for marker, ((protocol, model, variant), group) in zip(
+        markers, grouped.groupby(["protocol", "model", "variant"])
     ):
         group = group.sort_values("window_s")
         ax.errorbar(
             group["window_s"], group["mean"], yerr=group["std"].fillna(0),
-            marker=marker, linestyle="-", capsize=3, label=f"{model}, {protocol}",
+            marker=marker, linestyle="-", capsize=3, label=f"{model}, {variant}, {protocol}",
         )
     ax.set(
         xlabel="ECG window duration (s)",
