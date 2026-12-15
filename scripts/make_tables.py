@@ -34,7 +34,7 @@ def main():
         print("No completed runs with primary test metrics. No table was generated.")
         return
 
-    group_columns = ["protocol", "dataset", "model", "window_s", "sampling_rate_hz"]
+    group_columns = ["protocol", "dataset", "model", "variant", "window_s", "sampling_rate_hz"]
     summary = measured.groupby(group_columns, dropna=False)["test_primary_metric"].agg(
         ["count", "mean", "std"]
     ).reset_index()
@@ -55,7 +55,7 @@ def main():
     mitbih_rows = measured.loc[measured["dataset"] == "MIT-BIH"]
     if per_class and not mitbih_rows.empty:
         mitbih_rows.groupby(
-            ["protocol", "model", "window_s"], dropna=False
+            ["protocol", "model", "variant", "window_s"], dropna=False
         )[per_class].agg(["mean", "std"]).to_csv(output / "T6_mitbih_per_class.csv")
 
     print(f"Generated tables from {len(measured)} measured run rows in {output}")
