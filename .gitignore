@@ -1,0 +1,39 @@
+# ECG data and derived records
+data/raw/
+data/processed/
+data/cache/
+*.dat
+*.hea
+*.atr
+*.mat
+*.npy
+*.npz
+
+# Model artifacts and experiment outputs
+checkpoints/*
+!checkpoints/.gitkeep
+results/*
+!results/.gitkeep
+*.pt
+*.pth
+*.ckpt
+*.onnx
+
+# Python tooling
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+.mypy_cache/
+.venv/
+venv/
+.env
+.env.*
+
+# Notebook/runtime
+.ipynb_checkpoints/
+.DS_Store
+Thumbs.db
