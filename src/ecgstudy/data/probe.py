@@ -27,6 +27,10 @@ class RecallProbeDataset(Dataset):
         if required - set(self.index.columns):
             raise ValueError(f"Index CSV lacks fields: {sorted(required - set(self.index.columns))}")
         self.index = self.index.loc[self.index["split"] == split].reset_index(drop=True)
+        self.record_to_subject = (
+            self.index[["record", "subject_group"]].drop_duplicates("record")
+            .set_index("record")["subject_group"].astype(str).to_dict()
+        )
         self.signal_dir = Path(signal_dir)
         self.distance = int(distance_beats)
         self.beat_samples = int(beat_samples)
