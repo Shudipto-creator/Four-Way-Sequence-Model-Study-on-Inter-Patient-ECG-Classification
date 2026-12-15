@@ -141,6 +141,8 @@ def main():
     results_root = Path(config["paths"]["results"])
     init_result_ledgers(results_root)
     run_id = f"probe_{args.model}_seed{args.seed}_{protocol}"
+    for row in rows:
+        row["run_id"] = run_id
     metadata_path = results_root / "metadata" / f"{run_id}.json"
     write_json_atomic(metadata_path, {
         "run_id": run_id,
