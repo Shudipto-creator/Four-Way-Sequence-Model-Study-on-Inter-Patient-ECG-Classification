@@ -89,10 +89,6 @@ class RecallProbeDataset(Dataset):
                 "to keep the KEY and filler patients separate."
             )
 
-        used_by_subject = {
-            group: np.zeros(len(pool), dtype=bool)
-            for group, pool in self.filler_pools.items()
-        }
         self.examples = []
         for key_class, key_pool in self.key_pools.items():
             selected_keys = rng.choice(
@@ -105,26 +101,26 @@ class RecallProbeDataset(Dataset):
                 eligible = [
                     group
                     for group, pool in self.filler_pools.items()
-                    if group != str(key_subject)
-                    and int((~used_by_subject[group]).sum()) >= self.distance
+                    if group != str(key_subject) and len(pool) >= self.distance
                 ]
                 if not eligible:
                     available = {
-                        group: int((~used_by_subject[group]).sum())
-                        for group in self.filler_pools
+                        group: int(len(pool))
+                        for group, pool in self.filler_pools.items()
                     }
                     raise ValueError(
-                        f"Insufficient unique N filler beats for distance={self.distance}. "
-                        f"Available by patient: {available}. Reduce examples_per_key or "
-                        "use a split with more development/test N beats."
+                        f"No separate N-only donor has {self.distance} unique beats "
+                        f"for this sequence. Available by patient: {available}. "
+                        "Reduce the requested distance or revise the split protocol."
                     )
                 donor = str(rng.choice(eligible))
-                available_indices = np.flatnonzero(~used_by_subject[donor])
+                donor_pool = self.filler_pools[donor]
                 chosen = rng.choice(
-                    available_indices, size=self.distance, replace=False
+                    len(donor_pool), size=self.distance, replace=False
                 )
-                used_by_subject[donor][chosen] = True
-                filler = self.filler_pools[donor][chosen].copy()
+                # Reuse across sequences is allowed and represented by donor patient IDs.
+                # Within one sequence, every filler annotation is distinct.
+                filler = donor_pool[chosen].copy()
                 self.examples.append((
                     int(key_class),
                     int(key_record),
