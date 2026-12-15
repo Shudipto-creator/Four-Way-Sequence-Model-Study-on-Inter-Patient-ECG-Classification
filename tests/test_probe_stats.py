@@ -41,3 +41,15 @@ def test_multiway_probe_bootstrap_rejects_same_key_and_filler_subject():
             y, y, np.asarray(["a", "a", "b", "b"]),
             np.asarray(["a", "c", "b", "d"]),
         )
+
+
+def test_multiway_bootstrap_shares_weights_when_patient_appears_in_both_roles():
+    y = np.asarray([0, 1, 0, 1, 0, 1, 0, 1])
+    prediction = y.copy()
+    key_groups = np.asarray(["p1", "p1", "p2", "p2", "p3", "p3", "p4", "p4"])
+    filler_groups = np.asarray(["p3", "p4", "p4", "p1", "p1", "p2", "p2", "p3"])
+    low, high = bootstrap_accuracy_interval_multiway(
+        y, prediction, key_groups, filler_groups, n_resamples=200, seed=17,
+    )
+    assert low == pytest.approx(1.0)
+    assert high == pytest.approx(1.0)
