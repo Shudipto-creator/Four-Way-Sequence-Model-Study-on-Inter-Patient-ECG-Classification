@@ -179,6 +179,7 @@ def plot_context_class_gains(runs: pd.DataFrame, results_root: Path, output: Pat
         print("F7 not generated: both 0.8 and 12 second runs are required.")
         return
     gains_path = results_root / "statistics" / "context_class_gain_seed_averaged.csv"
+    fig, ax = plt.subplots(figsize=(8.5, 4.8))
     if gains_path.is_file():
         gain_rows = pd.read_csv(gains_path)
         gain_rows = gain_rows.loc[
@@ -195,7 +196,6 @@ def plot_context_class_gains(runs: pd.DataFrame, results_root: Path, output: Pat
         pivot, low, high = (
             table.reindex(columns=classes) for table in (pivot, low, high)
         )
-        fig, ax = plt.subplots(figsize=(8.5, 4.8))
         x = np.arange(len(pivot.index))
         width = 0.22
         for index, label in enumerate(classes):
@@ -295,7 +295,7 @@ def plot_confusion_matrices(runs: pd.DataFrame, results_root: Path, output: Path
     save_figure(fig, output, "F8_confusion_matrices")
 
 
-def plot_real_efficiency(results_root: Path, output: Path):
+def plot_real_efficiency(results_root: Path, sampling_rate: int, output: Path):
     path = results_root / "efficiency.csv"
     if not path.is_file():
         print("F9 not generated: efficiency.csv is missing.")
@@ -307,7 +307,7 @@ def plot_real_efficiency(results_root: Path, output: Path):
     if frame.empty:
         print("F9 not generated: no completed real window measurements.")
         return
-    frame["window_s"] = pd.to_numeric(frame["length_samples"], errors="coerce") / 360.0
+    frame["window_s"] = pd.to_numeric(frame["length_samples"], errors="coerce") / sampling_rate
     for field in ("latency_ms_median", "peak_mem_mb"):
         frame[field] = pd.to_numeric(frame[field], errors="coerce")
     fig, axes = plt.subplots(1, 2, figsize=(11, 4.5), constrained_layout=True)
@@ -354,7 +354,9 @@ def plot_hybrid_ablations(runs: pd.DataFrame, output: Path):
 
 
 def plot_mitbih_context(runs: pd.DataFrame, output: Path):
-    subset = runs.loc[runs["dataset"] == "MIT-BIH"].copy()
+    subset = runs.loc[
+        (runs["dataset"] == "MIT-BIH") & (runs["variant"].astype(str) == "full")
+    ].copy()
     subset = subset.dropna(subset=["test_macro_f1_4"])
     subset = subset.loc[subset["test_macro_f1_4"].astype(str) != ""]
     if subset.empty:
@@ -523,7 +525,7 @@ def main():
     if efficiency_path.exists():
         efficiency = pd.read_csv(efficiency_path)
         plot_efficiency(efficiency, output)
-        plot_real_efficiency(root, output)
+        plot_real_efficiency(root, sample_rate, output)
     else:
         print("efficiency.csv is missing.")
 
