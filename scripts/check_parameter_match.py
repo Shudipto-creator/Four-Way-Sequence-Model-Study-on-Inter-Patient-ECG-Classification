@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 
 from ecgstudy.models.factory import assert_parameter_match, build_model
-from ecgstudy.utils import get_git_commit, load_yaml, utc_timestamp
+from ecgstudy.utils import get_git_commit, load_yaml, sha256_file, utc_timestamp
 
 
 def main():
@@ -27,6 +27,7 @@ def main():
     report["timestamp"] = utc_timestamp()
     report["git_commit"] = get_git_commit()
     report["config"] = args.config
+    report["config_sha256"] = sha256_file(args.config)
     tolerance = float(config["model"]["parameter_match_tolerance"])
     report["status"] = (
         "PASS" if float(report["relative_spread"]) <= tolerance else "HARD_LIMIT_ONLY"
