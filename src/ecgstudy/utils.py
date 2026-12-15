@@ -66,7 +66,10 @@ def seed_worker(worker_id: int) -> None:
 
 
 def get_git_commit() -> str:
-    """Return the current Git commit, or unknown outside a Git checkout."""
+    """Return the exact source revision, including archive based Colab runs."""
+    override = os.environ.get("ECGSTUDY_GIT_COMMIT", "").strip()
+    if override:
+        return override
     try:
         result = subprocess.run(
             ["git", "rev-parse", "HEAD"], check=True, capture_output=True,
