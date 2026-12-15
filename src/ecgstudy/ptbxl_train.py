@@ -90,13 +90,13 @@ class PTBXLTrainer:
                 scheduler.step()
                 total += float(loss.item()) * len(y)
                 count += len(y)
-            val, yv, pv = self.evaluate(validation_loader)
+            raw_val, yv, pv = self.evaluate(validation_loader)
             thresholds = select_f1_thresholds(yv, pv)
             val = multilabel_metrics(yv, pv, thresholds)
             score = val["macro_f1"]
             history.append({"epoch": epoch + 1, "train_loss": total / max(count, 1),
-                            "val_loss": float("nan"), "val_macro_f1": score,
-                            "val_macro_auroc": self.evaluate(validation_loader)[0]["macro_auroc"]})
+                            "val_loss": raw_val["loss"], "val_macro_f1": score,
+                            "val_macro_auroc": raw_val["macro_auroc"]})
             if score > best:
                 best, best_epoch, stale = score, epoch + 1, 0
                 best_state = copy.deepcopy(self.model.state_dict())
