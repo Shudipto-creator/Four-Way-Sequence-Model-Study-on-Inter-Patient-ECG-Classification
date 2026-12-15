@@ -119,6 +119,12 @@ def run_mitbih_condition(
             "labelled slow-reference experiment."
         )
     hardware = get_hardware_info()
+    effective_mamba_impl = (
+        "not_used"
+        if model_name.lower().replace("-", "_") in {"hybrid", "gated_hybrid", "mamba_attention"}
+        and variant == "attention_only"
+        else getattr(model, "mamba_impl", "not_applicable")
+    )
     run_label = experiment_tag or variant
     run_id = (
         f"mitbih_{model_name.lower()}_{window_seconds:g}s_seed{seed}_"
@@ -131,6 +137,16 @@ def run_mitbih_condition(
     if not lr_file.exists():
         raise FileNotFoundError("Learning rates have not been selected. Run scripts/select_learning_rates.py first.")
     selected_lrs = json.loads(lr_file.read_text(encoding="utf-8"))
+    if selected_lrs.get("config_sha256") != sha256_file(config_path):
+        raise RuntimeError(
+            "Selected learning rates were generated from a different configuration. "
+            "Rerun scripts/select_learning_rates.py."
+        )
+    if selected_lrs.get("git_commit") != get_git_commit():
+        raise RuntimeError(
+            "Selected learning rates were generated from a different source revision. "
+            "Rerun scripts/select_learning_rates.py."
+        )
     lr_key = model_name.lower().replace("-", "_")
     if lr_key not in selected_lrs.get("models", {}):
         raise KeyError(f"No validation-selected learning rate for model {lr_key!r}")
@@ -161,6 +177,7 @@ def run_mitbih_condition(
         "train_records": list(split.train_records),
         "validation_records": list(split.validation_records), "test_records": list(split.test_records),
         "parameter_match": parameter_report, "training": trained, "hardware": hardware,
+        "mamba_impl": effective_mamba_impl,
         "checkpoint": str(checkpoint_path), "history": str(history_path),
     })
     metrics, outputs = evaluate_classifier(model, test_loader, trainer.device)
@@ -187,7 +204,7 @@ def run_mitbih_condition(
         "rec_V": recall["V"], "test_auroc": "", "train_time_s": trained["train_time_s"],
         "epoch_time_s": trained["mean_epoch_time_s"], "gpu": hardware["gpu"],
         "precision_mode": trained["precision_mode"],
-        "mamba_impl": getattr(model, "mamba_impl", "not_applicable"),
+        "mamba_impl": effective_mamba_impl,
         "attn_impl": getattr(model, "attn_impl", "not_applicable"),
         "epoch_cap_N": epoch_normal_cap,
         "config_sha256": config_hash,
