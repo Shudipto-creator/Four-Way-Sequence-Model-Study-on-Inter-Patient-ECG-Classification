@@ -136,6 +136,7 @@ class Trainer:
         history = []
         start_time = time.perf_counter()
         epoch_times = []
+        samples_per_epoch = []
         for epoch in range(int(epochs)):
             epoch_start = time.perf_counter()
             sampler = getattr(train_loader, "sampler", None)
@@ -144,6 +145,7 @@ class Trainer:
             self.model.train()
             self.optimizer.zero_grad(set_to_none=True)
             loss_numerator, loss_denominator = 0.0, 0.0
+            epoch_samples = 0
             batches = len(train_loader)
             iterator = iter(train_loader)
             for group_start in range(0, batches, self.accumulation_steps):
@@ -169,6 +171,7 @@ class Trainer:
                         scaled_loss = loss_sum / normalizer
                     self.scaler.scale(scaled_loss).backward()
                     loss_numerator += float(loss_sum.item())
+                    epoch_samples += int(y.shape[0])
                 self.scaler.unscale_(self.optimizer)
                 torch.nn.utils.clip_grad_norm_(self.model.parameters(), self.gradient_clip)
                 self.scaler.step(self.optimizer)
@@ -179,11 +182,14 @@ class Trainer:
             val_loss, val_f1 = self._validate(validation_loader)
             epoch_time = time.perf_counter() - epoch_start
             epoch_times.append(epoch_time)
+            samples_per_epoch.append(epoch_samples)
             row = {
                 "epoch": epoch + 1, "train_loss": loss_numerator / max(loss_denominator, 1e-12),
                 "val_loss": val_loss, "val_macro_f1": val_f1,
                 "learning_rate": self.optimizer.param_groups[0]["lr"],
                 "epoch_time_s": epoch_time,
+                "train_samples": epoch_samples,
+                "train_throughput_sps": epoch_samples / max(epoch_time, 1e-12),
             }
             history.append(row)
             if val_f1 > best_score:
@@ -209,5 +215,12 @@ class Trainer:
             "history": history, "best_epoch": best_epoch, "best_val_macro_f1": best_score,
             "epochs_run": len(history), "train_time_s": time.perf_counter() - start_time,
             "mean_epoch_time_s": float(np.mean(epoch_times)) if epoch_times else float("nan"),
+            "mean_samples_per_epoch": float(np.mean(samples_per_epoch)) if samples_per_epoch else 0.0,
+            "mean_train_throughput_sps": (
+                float(np.mean([
+                    samples / max(duration, 1e-12)
+                    for samples, duration in zip(samples_per_epoch, epoch_times)
+                ])) if epoch_times else 0.0
+            ),
             "precision_mode": self.precision_mode,
         }
