@@ -82,7 +82,17 @@ def main():
 
     for name in args.models:
         set_seed(args.seed)
-        model = build_model(name, config).to(device)
+        model = build_model(name, config)
+        if (
+            name in {"mamba", "hybrid"}
+            and model.mamba_impl == "fallback"
+            and not bool(config["model"].get("allow_slow_fallback_training", False))
+        ):
+            raise RuntimeError(
+                f"{name} resolved to the pure-PyTorch fallback. Install the official "
+                "CUDA selective-scan kernel before running the full G3 gate."
+            )
+        model = model.to(device)
         optimizer = torch.optim.AdamW(
             model.parameters(), lr=1e-3, weight_decay=0.0
         )
