@@ -136,6 +136,7 @@ def run_mitbih_condition(
         "test_macro_f1_4": metrics["macro_f1_4"],
         "test_macro_f1_5": metrics["macro_f1_5"],
         "test_primary_metric": metrics["macro_f1_4"],
+        "test_primary_metric": metrics["macro_f1_4"],
         "f1_N": f1["N"], "f1_S": f1["S"], "f1_V": f1["V"], "f1_F": f1["F"], "f1_Q": f1["Q"],
         "prec_S": precision["S"], "rec_S": recall["S"], "prec_V": precision["V"],
         "rec_V": recall["V"], "test_auroc": "", "train_time_s": trained["train_time_s"],
