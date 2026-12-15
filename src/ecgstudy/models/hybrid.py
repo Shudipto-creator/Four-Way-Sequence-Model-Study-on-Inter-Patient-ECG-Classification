@@ -12,7 +12,7 @@ class GatedMambaAttentionBlock(nn.Module):
         mamba_expand: float = 1.0, attention_dim: int = 32, attention_heads: int = 4,
         local_radius: int = 16, summary_tokens: int = 32, summary_pool: str = "mean",
         gate: str = "per_channel", dropout: float = 0.1, implementation: str = "auto",
-        variant: str = "full",
+        variant: str = "full", bidirectional_mamba: bool = True,
     ):
         super().__init__()
         if gate not in {"per_channel", "scalar"}:
@@ -23,7 +23,8 @@ class GatedMambaAttentionBlock(nn.Module):
         self.variant = variant
         self.norm = nn.LayerNorm(d_model)
         self.mamba = BidirectionalMambaMixer(
-            d_model, d_state, d_conv, mamba_expand, implementation, bidirectional=True
+            d_model, d_state, d_conv, mamba_expand, implementation,
+            bidirectional=bidirectional_mamba,
         )
         self.local = LocalAttention(d_model, attention_dim, attention_heads, local_radius)
         self.summary = SummaryAttention(
@@ -94,12 +95,14 @@ class HybridEncoder(nn.Module):
         attention_heads: int = 4, local_radius: int = 16, summary_tokens: int = 32,
         summary_pool: str = "mean", gate: str = "per_channel", dropout: float = 0.1,
         implementation: str = "auto", variant: str = "full",
+        bidirectional_mamba: bool = True,
     ):
         super().__init__()
         self.blocks = nn.ModuleList([
             GatedMambaAttentionBlock(
                 d_model, d_state, d_conv, mamba_expand, attention_dim, attention_heads,
-                local_radius, summary_tokens, summary_pool, gate, dropout, implementation, variant
+                local_radius, summary_tokens, summary_pool, gate, dropout, implementation,
+                variant, bidirectional_mamba,
             ) for _ in range(layers)
         ])
         self.final_norm = nn.LayerNorm(d_model)
