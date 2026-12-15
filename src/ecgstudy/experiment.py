@@ -13,19 +13,10 @@ from ecgstudy.evaluate import evaluate_classifier, save_predictions
 from ecgstudy.models.factory import assert_parameter_match, build_model, count_parameters
 from ecgstudy.train import Trainer, inverse_frequency_weights
 from ecgstudy.utils import (
-    append_csv_row, get_git_commit, get_hardware_info, init_result_ledgers,
+    RUN_COLUMNS, append_csv_row, get_git_commit, get_hardware_info, init_result_ledgers,
     load_config_with_overrides, set_seed, sha256_file, utc_timestamp, write_json_atomic,
 )
 
-RUN_COLUMNS = [
-    "run_id", "timestamp", "git_commit", "protocol", "dataset", "task", "model",
-    "variant", "window_s", "sampling_rate_hz", "length_samples", "tokens", "patch", "seed", "lr",
-    "effective_batch", "params", "epochs_run", "best_epoch", "val_macro_f1",
-    "test_macro_f1_4", "test_macro_f1_5", "test_primary_metric", "f1_N", "f1_S", "f1_V", "f1_F", "f1_Q",
-    "prec_S", "rec_S", "prec_V", "rec_V", "test_auroc", "train_time_s",
-    "epoch_time_s", "gpu", "precision_mode", "mamba_impl", "attn_impl",
-    "epoch_cap_N", "config_sha256", "notes",
-]
 
 def run_mitbih_condition(
     config_path: str | Path, model_name: str, window_seconds: float,
