@@ -189,17 +189,21 @@ def table_main_results(runs: pd.DataFrame, results_root: Path) -> pd.DataFrame:
 
 
 def table_class_metrics(runs: pd.DataFrame) -> pd.DataFrame:
-    columns = [name for name in ("f1_N", "f1_S", "f1_V", "f1_F", "f1_Q") if name in runs]
-    if runs.empty or not columns:
+    metric_columns = [
+        name for label in ("N", "S", "V", "F", "Q")
+        for name in (f"prec_{label}", f"rec_{label}", f"f1_{label}", f"support_{label}")
+        if name in runs.columns
+    ]
+    if runs.empty or not metric_columns:
         return pd.DataFrame()
     full = runs.loc[
         (runs["dataset"] == "MIT-BIH") & (runs["variant"].astype(str) == "full")
     ].copy()
-    for column in columns:
+    for column in metric_columns:
         full[column] = pd.to_numeric(full[column], errors="coerce")
     return full.groupby(
         ["protocol", "model", "window_s"], dropna=False
-    )[columns].agg(["count", "mean", "std"]).reset_index()
+    )[metric_columns].agg(["count", "mean", "std"]).reset_index()
 
 
 def main():
@@ -227,8 +231,10 @@ def main():
     if not efficiency.empty:
         efficiency_summary = efficiency.copy()
         numeric_fields = [
-            field for field in ("latency_ms_median", "latency_ms_iqr", "peak_mem_mb")
-            if field in efficiency_summary
+            field for field in (
+                "latency_ms_median", "latency_ms_iqr", "peak_mem_mb",
+                "train_throughput_sps",
+            ) if field in efficiency_summary
         ]
         for field in numeric_fields:
             efficiency_summary[field] = pd.to_numeric(efficiency_summary[field], errors="coerce")
