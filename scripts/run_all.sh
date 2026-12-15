@@ -45,6 +45,8 @@ print(load_yaml(sys.argv[1]).get("protocol", "strict_subject"))
 PY
 )"
 
+python scripts/migrate_result_ledgers.py --config "$CONFIG" --results "$RESULTS_ROOT"
+
 if [[ ! -f "$MITBIH_ROOT/100.hea" ]]; then
   echo "MIT-BIH source records are missing. Downloading the open PhysioNet database."
   python scripts/download_data.py --config "$CONFIG" --dataset mitbih
