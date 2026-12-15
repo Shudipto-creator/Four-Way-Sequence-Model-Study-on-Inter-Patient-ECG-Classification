@@ -12,7 +12,8 @@ def test_centered_window_edge_padding():
     signal = np.asarray([1.0, 2.0, 3.0, 4.0], dtype=np.float32)
     left = extract_centered_window(signal, 0, 4)
     right = extract_centered_window(signal, 3, 4)
-    np.testing.assert_array_equal(left, [1, 1, 2, 3])
+    # The annotated sample must remain at index length_samples // 2.
+    np.testing.assert_array_equal(left, [1, 1, 1, 2])
     np.testing.assert_array_equal(right, [2, 3, 4, 4])
 
 def test_filter_and_record_normalization_are_finite():
