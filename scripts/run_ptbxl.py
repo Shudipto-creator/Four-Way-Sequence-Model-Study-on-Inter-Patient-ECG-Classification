@@ -43,6 +43,16 @@ def main():
             "Learning rates have not been selected. Run scripts/select_learning_rates.py first."
         )
     lr_json = json.loads(lr_path.read_text(encoding="utf-8"))
+    if lr_json.get("config_sha256") != sha256_file(args.config):
+        raise RuntimeError(
+            "Selected learning rates do not match this configuration. "
+            "Rerun scripts/select_learning_rates.py."
+        )
+    if lr_json.get("git_commit") != get_git_commit():
+        raise RuntimeError(
+            "Selected learning rates were produced by another source revision. "
+            "Rerun scripts/select_learning_rates.py."
+        )
     model_key = args.model.lower().replace("-", "_")
     try:
         learning_rate = float(lr_json["models"][model_key]["learning_rate"])
