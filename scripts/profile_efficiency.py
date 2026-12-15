@@ -11,7 +11,10 @@ from torch.utils.data import DataLoader
 from ecgstudy.data.datasets import MITBIHWindowDataset
 from ecgstudy.models.factory import build_model
 from ecgstudy.profile_efficiency import measure_inference, profile_scaling
-from ecgstudy.utils import append_csv_row, get_hardware_info, load_yaml
+from ecgstudy.utils import (
+    EFFICIENCY_COLUMNS, append_csv_row, get_hardware_info,
+    init_result_ledgers, load_yaml,
+)
 
 COLUMNS = EFFICIENCY_COLUMNS
 
