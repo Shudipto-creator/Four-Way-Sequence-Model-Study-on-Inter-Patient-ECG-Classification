@@ -55,6 +55,28 @@ def main():
     args = parser.parse_args()
 
     config = load_yaml(args.config)
+    results_root = Path(config["paths"]["results"])
+    expected_commit = get_git_commit()
+    expected_config_hash = sha256_file(args.config)
+    g1_path = results_root / "gates" / "G1_data_approval.json"
+    g2_path = results_root / "metadata" / "parameter_match.json"
+    for gate_path in (g1_path, g2_path):
+        if not gate_path.is_file():
+            raise FileNotFoundError(
+                f"Required prior gate evidence is missing: {gate_path}"
+            )
+    import json
+    g1 = json.loads(g1_path.read_text(encoding="utf-8"))
+    g2 = json.loads(g2_path.read_text(encoding="utf-8"))
+    if g1.get("status") != "approved_after_data_review":
+        raise RuntimeError("G1 data review has not been explicitly approved.")
+    if g2.get("status") != "PASS":
+        raise RuntimeError("G2 parameter matching has not passed.")
+    for name, report in (("G1", g1), ("G2", g2)):
+        if report.get("git_commit") != expected_commit:
+            raise RuntimeError(f"{name} evidence belongs to another source revision.")
+        if report.get("config_sha256") != expected_config_hash:
+            raise RuntimeError(f"{name} evidence belongs to another configuration.")
     data_cfg = config["data"]["mitbih"]
     protocol = config.get("protocol", "strict_subject")
     split = resolve_mitbih_splits(
@@ -79,6 +101,9 @@ def main():
         "gate": "G3",
         "timestamp": utc_timestamp(),
         "git_commit": get_git_commit(),
+        "config_sha256": expected_config_hash,
+        "g1_approval": str(g1_path),
+        "g2_parameter_match": str(g2_path),
         "protocol": protocol,
         "train_records_only": list(split.train_records),
         "validation_records_touched": False,
