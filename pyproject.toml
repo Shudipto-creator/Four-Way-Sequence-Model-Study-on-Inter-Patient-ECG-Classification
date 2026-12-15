@@ -20,6 +20,7 @@ dependencies = [
   "tqdm>=4.65",
   "wfdb>=4.1",
   "einops>=0.7",
+  "tabulate>=0.9",
 ]
 
 [project.optional-dependencies]
