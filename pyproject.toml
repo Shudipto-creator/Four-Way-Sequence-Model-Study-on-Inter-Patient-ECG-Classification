@@ -10,7 +10,7 @@ readme = "README.md"
 requires-python = ">=3.10"
 license = {text = "Research code. Dataset terms remain with their providers."}
 dependencies = [
-  "torch>=2.1",
+  "torch>=2.3",
   "numpy>=1.24",
   "scipy>=1.10",
   "pandas>=2.0",
