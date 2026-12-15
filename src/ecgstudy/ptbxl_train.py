@@ -58,7 +58,8 @@ class PTBXLTrainer:
     @torch.no_grad()
     def evaluate(self, loader, thresholds=None):
         self.model.eval()
-        targets, probabilities, losses = [], [], []
+        targets, probabilities = [], []
+        loss_numerator, loss_denominator = 0.0, 0
         for x, y, _metadata in loader:
             x, y = x.to(self.device), y.to(self.device).float()
             with self._autocast():
@@ -66,11 +67,12 @@ class PTBXLTrainer:
                 loss_sum = self.criterion(logits.float(), y)
             targets.append(y.cpu().numpy())
             probabilities.append(torch.sigmoid(logits.float()).cpu().numpy())
-            losses.append(float(loss_sum.item()) / max(y.numel(), 1))
+            loss_numerator += float(loss_sum.item())
+            loss_denominator += int(y.numel())
         y_true, probs = np.concatenate(targets), np.concatenate(probabilities)
         chosen = thresholds if thresholds is not None else np.full(y_true.shape[1], 0.5)
         metrics = multilabel_metrics(y_true, probs, chosen)
-        metrics["loss"] = float(np.mean(losses))
+        metrics["loss"] = loss_numerator / max(loss_denominator, 1)
         return metrics, y_true, probs
 
     def fit(
