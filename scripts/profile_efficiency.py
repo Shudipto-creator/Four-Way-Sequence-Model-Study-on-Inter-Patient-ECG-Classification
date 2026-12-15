@@ -13,11 +13,7 @@ from ecgstudy.models.factory import build_model
 from ecgstudy.profile_efficiency import measure_inference, profile_scaling
 from ecgstudy.utils import append_csv_row, get_hardware_info, load_yaml
 
-COLUMNS = [
-    "model", "attn_backend", "mode", "length_samples", "tokens", "batch",
-    "latency_ms_median", "latency_ms_iqr", "peak_mem_mb", "oom",
-    "status", "skip_reason", "mamba_impl", "gpu", "timestamp", "git_commit",
-]
+COLUMNS = EFFICIENCY_COLUMNS
 
 
 def build_profile_models(name, config, attention_backends):
@@ -62,7 +58,7 @@ def main():
 
     config = load_yaml(args.config)
     root = Path(config["paths"]["results"])
-    root.mkdir(parents=True, exist_ok=True)
+    init_result_ledgers(root)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
     if args.mode == "synthetic":
