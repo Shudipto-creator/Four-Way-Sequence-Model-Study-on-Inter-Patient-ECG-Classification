@@ -1,7 +1,8 @@
 import numpy as np
 import pytest
 from ecgstudy.stats import (
-    bootstrap_metric_by_group, cluster_bootstrap_paired_macro_f1, fit_loglog_slope,
+    bootstrap_metric_by_group, cluster_bootstrap_paired_macro_f1,
+    cluster_bootstrap_seed_averaged_paired_macro_f1, fit_loglog_slope,
 )
 
 def test_patient_cluster_bootstrap_returns_finite_interval():
@@ -35,3 +36,19 @@ def test_loglog_slope_recovers_quadratic_scaling():
 def test_loglog_slope_rejects_insufficient_values():
     with pytest.raises(ValueError):
         fit_loglog_slope([1], [2])
+
+
+def test_seed_averaged_cluster_bootstrap_pairs_same_patients_and_seeds():
+    y = np.tile(np.asarray([0, 1, 2, 3]), 3)
+    groups = np.repeat(np.asarray(["a", "b", "c"]), 4)
+    prediction_a = {0: y.copy(), 1: y.copy()}
+    prediction_b = {0: y.copy(), 1: y.copy()}
+    result = cluster_bootstrap_seed_averaged_paired_macro_f1(
+        y, prediction_a, prediction_b, groups, n_resamples=100, seed=7,
+    )
+    assert result["n_groups"] == 3
+    assert result["n_seeds"] == 2
+    assert result["estimate_a"] == pytest.approx(1.0)
+    assert result["estimate_b"] == pytest.approx(1.0)
+    assert result["ci_low"] == pytest.approx(0.0)
+    assert result["ci_high"] == pytest.approx(0.0)
