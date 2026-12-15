@@ -7,7 +7,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from ecgstudy.stats import cluster_bootstrap_seed_averaged_paired_accuracy
+from ecgstudy.stats import cluster_bootstrap_seed_averaged_paired_accuracy_multiway
 from ecgstudy.utils import get_git_commit, utc_timestamp
 
 
@@ -30,7 +30,8 @@ def load_prediction(row: pd.Series) -> dict:
         raise FileNotFoundError(f"Missing probe prediction file: {path}")
     with np.load(path, allow_pickle=False) as archive:
         required = {
-            "y_true", "y_pred", "subject_groups", "key_records", "key_samples"
+            "y_true", "y_pred", "subject_groups", "key_subject_groups",
+            "filler_subject_groups", "key_records", "key_samples"
         }
         missing = required - set(archive.files)
         if missing:
@@ -127,11 +128,12 @@ def main():
                 )
                 predictions_a[run_seed] = output_a["y_pred"].astype(np.int64)
                 predictions_b[run_seed] = output_b["y_pred"].astype(np.int64)
-            result = cluster_bootstrap_seed_averaged_paired_accuracy(
+            result = cluster_bootstrap_seed_averaged_paired_accuracy_multiway(
                 anchor["y_true"].astype(np.int64),
                 predictions_a,
                 predictions_b,
-                anchor["subject_groups"].astype(str),
+                anchor["key_subject_groups"].astype(str),
+                anchor["filler_subject_groups"].astype(str),
                 n_resamples=args.resamples,
                 confidence=0.95,
                 seed=args.seed + int(distance)
@@ -163,7 +165,8 @@ def main():
     )
     print(
         f"Saved {len(frame)} paired sequence comparisons. "
-        "Each interval resamples key subject groups and averages the matched seeds."
+        "Each interval uses a two way patient bootstrap over KEY and filler donor subjects, "
+        "with the same subject weights for both models and all matched seeds."
     )
 
 
