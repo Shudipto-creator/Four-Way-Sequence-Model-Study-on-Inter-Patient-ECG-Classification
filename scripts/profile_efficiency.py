@@ -71,7 +71,7 @@ def main():
             for model in build_profile_models(name, config, args.attention_backends):
                 rows = profile_scaling(
                     model, input_channels=1, lengths_samples=lengths, batch_size=1,
-                    device=device, warmup=args.warmup, runs=args.runs,
+                    warmup=args.warmup, runs=args.runs,
                 )
                 for row in rows:
                     append_result(root, model, "synthetic", row)
