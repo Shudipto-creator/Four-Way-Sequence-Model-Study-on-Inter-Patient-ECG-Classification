@@ -58,15 +58,27 @@ def profile_scaling(
     for length in lengths_samples:
         patch = model.stem.patch_size
         x = torch.randn(batch_size, input_channels, int(length), device=device)
-        try:
-            result = measure_inference(model, x, warmup, runs, device)
-        except torch.cuda.OutOfMemoryError:
-            if device.type == "cuda":
-                torch.cuda.empty_cache()
+        token_count = int(np.ceil(length / patch))
+        uses_reference_scan = getattr(model, "mamba_impl", "not_applicable") == "fallback"
+        if uses_reference_scan and (device.type != "cuda" or batch_size > 1 or token_count > 64):
             result = {
                 "latency_ms_median": float("nan"), "latency_ms_iqr": float("nan"),
-                "peak_mem_mb": float("nan"), "oom": True,
+                "peak_mem_mb": float("nan"), "oom": False, "status": "skipped",
+                "skip_reason": "pure-PyTorch Mamba scan is not suitable for this benchmark scale/device",
             }
+        else:
+            try:
+                result = measure_inference(model, x, warmup, runs, device)
+                result["status"] = "completed"
+                result["skip_reason"] = ""
+            except torch.cuda.OutOfMemoryError:
+                if device.type == "cuda":
+                    torch.cuda.empty_cache()
+                result = {
+                    "latency_ms_median": float("nan"), "latency_ms_iqr": float("nan"),
+                    "peak_mem_mb": float("nan"), "oom": True, "status": "oom",
+                    "skip_reason": "",
+                }
         rows.append({
             **result, "length_samples": int(length),
             "tokens": int(np.ceil(length / patch)), "batch": int(batch_size),
