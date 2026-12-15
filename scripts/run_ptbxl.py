@@ -199,6 +199,7 @@ def main():
         "test_auroc": test_metrics["macro_auroc"],
         "train_time_s": fit["train_time_s"],
         "epoch_time_s": fit["mean_epoch_time_s"],
+        "train_epoch_time_s": fit["mean_train_epoch_time_s"],
         "train_samples_per_epoch": fit["mean_samples_per_epoch"],
         "train_throughput_sps": fit["mean_train_throughput_sps"],
         "gpu": hardware["gpu"],
