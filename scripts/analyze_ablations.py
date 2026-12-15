@@ -1,0 +1,118 @@
+"""Paired patient-clustered tests for the registered hybrid ablations."""
+from __future__ import annotations
+
+import itertools
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+from ecgstudy.stats import cluster_bootstrap_paired_macro_f1
+from ecgstudy.utils import get_git_commit, utc_timestamp
+
+
+ABLATIONS = [
+    "local_only",
+    "summary_only",
+    "no_gate",
+    "mamba_only",
+    "attention_only",
+]
+
+
+def load_predictions(path: Path):
+    if not path.is_file():
+        raise FileNotFoundError(f"Missing saved predictions: {path}")
+    with np.load(path, allow_pickle=False) as archive:
+        required = {"y_true", "y_pred", "subject_groups"}
+        missing = required - set(archive.files)
+        if missing:
+            raise ValueError(f"{path} is missing arrays: {sorted(missing)}")
+        return {
+            "y_true": archive["y_true"].astype(np.int64),
+            "y_pred": archive["y_pred"].astype(np.int64),
+            "subject_groups": archive["subject_groups"].astype(str),
+        }
+
+
+def main():
+    root = Path("results")
+    run_file = root / "runs.csv"
+    if not run_file.is_file():
+        raise FileNotFoundError("No runs.csv ledger exists.")
+    runs = pd.read_csv(run_file)
+    required = {"run_id", "dataset", "protocol", "model", "variant", "window_s", "seed"}
+    missing = required - set(runs.columns)
+    if missing:
+        raise ValueError(f"runs.csv is missing required columns: {sorted(missing)}")
+    runs = runs.loc[runs["dataset"] == "MIT-BIH"]
+    output_rows = []
+
+    for (protocol, window, seed), group in runs.groupby(
+        ["protocol", "window_s", "seed"], dropna=False
+    ):
+        full_rows = group.loc[group["variant"] == "full"]
+        if len(full_rows) != 1:
+            continue
+        full_row = full_rows.iloc[0]
+        full = load_predictions(root / "preds" / f"{full_row['run_id']}.npz")
+
+        for variant in ABLATIONS:
+            variant_rows = group.loc[group["variant"] == variant]
+            if len(variant_rows) != 1:
+                continue
+            ablation_row = variant_rows.iloc[0]
+            ablation = load_predictions(
+                root / "preds" / f"{ablation_row['run_id']}.npz"
+            )
+            if not np.array_equal(full["y_true"], ablation["y_true"]):
+                raise ValueError(
+                    f"Targets are not aligned for full versus {variant}, "
+                    f"{protocol}, {window}s, seed {seed}."
+                )
+            if not np.array_equal(
+                full["subject_groups"], ablation["subject_groups"]
+            ):
+                raise ValueError(
+                    f"Patient groups are not aligned for full versus {variant}, "
+                    f"{protocol}, {window}s, seed {seed}."
+                )
+            bootstrap = cluster_bootstrap_paired_macro_f1(
+                full["y_true"],
+                full["y_pred"],
+                ablation["y_pred"],
+                full["subject_groups"],
+                labels=(0, 1, 2, 3),
+                n_resamples=2000,
+                confidence=0.95,
+                seed=int(seed) + sum(ord(char) for char in variant),
+            )
+            output_rows.append({
+                "protocol": protocol,
+                "window_s": window,
+                "seed": seed,
+                "reference_variant": "full",
+                "comparison_variant": variant,
+                **bootstrap,
+                "timestamp": utc_timestamp(),
+                "git_commit": get_git_commit(),
+            })
+
+    if not output_rows:
+        print("No complete full versus ablation prediction pairs were available.")
+        return
+    output_dir = root / "statistics"
+    output_dir.mkdir(parents=True, exist_ok=True)
+    frame = pd.DataFrame(output_rows)
+    frame.to_csv(output_dir / "hybrid_ablations_bootstrap.csv", index=False)
+    (output_dir / "hybrid_ablations_bootstrap.md").write_text(
+        frame.to_markdown(index=False), encoding="utf-8"
+    )
+    print(
+        f"Saved {len(frame)} paired patient-clustered full versus ablation comparisons. "
+        "Intervals are per seed and unadjusted for multiplicity."
+    )
+
+
+if __name__ == "__main__":
+    main()
