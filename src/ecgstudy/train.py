@@ -144,6 +144,7 @@ class Trainer:
             self.model.train()
             self.optimizer.zero_grad(set_to_none=True)
             loss_numerator, loss_denominator = 0.0, 0.0
+            batches = len(train_loader)
             iterator = iter(train_loader)
             for group_start in range(0, batches, self.accumulation_steps):
                 group_size = min(self.accumulation_steps, batches - group_start)
