@@ -108,7 +108,7 @@ python scripts/select_learning_rates.py --config configs/base.yaml
 python scripts/run_experiment.py --config configs/base.yaml --model bilstm --window 3 --seed 0
 
 # 10. Run a full experiment tier after G4 and a documented compute estimate
-bash scripts/run_all.sh configs/base.yaml C
+bash scripts/run_all.sh configs/base.yaml C configs/base.yaml C
 
 # 11. Rebuild tables and figures from completed result records
 python scripts/statistical_analysis.py
