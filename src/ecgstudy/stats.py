@@ -232,6 +232,71 @@ def cluster_bootstrap_seed_averaged_paired_macro_f1(
     }
 
 
+
+def cluster_bootstrap_seed_averaged_paired_accuracy(
+    y_true,
+    predictions_a: dict,
+    predictions_b: dict,
+    groups,
+    n_resamples: int = 2000,
+    confidence: float = 0.95,
+    seed: int = 0,
+) -> dict:
+    """Paired cluster bootstrap for accuracy, averaged over matched training seeds."""
+    y_true = np.asarray(y_true)
+    groups = np.asarray(groups, dtype=str)
+    if y_true.ndim != 1 or groups.shape != y_true.shape:
+        raise ValueError("Targets and patient groups must be equal one-dimensional arrays")
+    if set(predictions_a) != set(predictions_b) or not predictions_a:
+        raise ValueError("Both models must provide predictions for the same non-empty seed set")
+    unique_groups = np.unique(groups)
+    if unique_groups.size < 2:
+        raise ValueError("At least two independent subject groups are required")
+    indices = {group: np.flatnonzero(groups == group) for group in unique_groups}
+    seeds = sorted(predictions_a)
+    pred_a, pred_b = {}, {}
+    for run_seed in seeds:
+        pred_a[run_seed] = np.asarray(predictions_a[run_seed])
+        pred_b[run_seed] = np.asarray(predictions_b[run_seed])
+        if pred_a[run_seed].shape != y_true.shape or pred_b[run_seed].shape != y_true.shape:
+            raise ValueError(f"Prediction shape mismatch for seed {run_seed}")
+    if n_resamples < 1 or not 0.0 < confidence < 1.0:
+        raise ValueError("Require positive resamples and confidence strictly between 0 and 1")
+    point_a = float(np.mean([
+        np.mean(pred_a[run_seed] == y_true) for run_seed in seeds
+    ]))
+    point_b = float(np.mean([
+        np.mean(pred_b[run_seed] == y_true) for run_seed in seeds
+    ]))
+    rng = np.random.default_rng(seed)
+    differences = np.empty(n_resamples, dtype=np.float64)
+    for iteration in range(n_resamples):
+        sampled_groups = rng.choice(unique_groups, size=len(unique_groups), replace=True)
+        selected = np.concatenate([indices[group] for group in sampled_groups])
+        score_a = np.mean([
+            np.mean(pred_a[run_seed][selected] == y_true[selected])
+            for run_seed in seeds
+        ])
+        score_b = np.mean([
+            np.mean(pred_b[run_seed][selected] == y_true[selected])
+            for run_seed in seeds
+        ])
+        differences[iteration] = score_a - score_b
+    alpha = 1.0 - confidence
+    low, high = np.quantile(differences, [alpha / 2.0, 1.0 - alpha / 2.0])
+    return {
+        "estimate_a": point_a,
+        "estimate_b": point_b,
+        "difference": point_a - point_b,
+        "ci_low": float(low),
+        "ci_high": float(high),
+        "n_groups": int(unique_groups.size),
+        "n_seeds": int(len(seeds)),
+        "n_resamples": int(n_resamples),
+        "confidence": confidence,
+    }
+
+
 def fit_loglog_slope(lengths, measurements) -> dict:
     """Fit log(y) = slope * log(x) + intercept using positive finite observations."""
     x = np.asarray(lengths, dtype=np.float64)
