@@ -101,11 +101,13 @@ class PTBXLTrainer:
         start = time.perf_counter()
         history = []
         epoch_times = []
+        train_epoch_times = []
         samples_per_epoch = []
 
         for epoch in range(epochs):
             epoch_start = time.perf_counter()
             self.model.train()
+            train_epoch_start = time.perf_counter()
             self.optimizer.zero_grad(set_to_none=True)
             loss_numerator, loss_denominator = 0.0, 0
             epoch_samples = 0
@@ -136,6 +138,7 @@ class PTBXLTrainer:
                 scheduler.step()
                 loss_denominator += group_elements
 
+            train_epoch_time = time.perf_counter() - train_epoch_start
             raw_val, y_val, p_val = self.evaluate(validation_loader)
             thresholds = select_f1_thresholds(y_val, p_val)
             val_metrics = multilabel_metrics(y_val, p_val, thresholds)
@@ -143,6 +146,7 @@ class PTBXLTrainer:
             validation_f1 = float(val_metrics["macro_f1"])
             epoch_time = time.perf_counter() - epoch_start
             epoch_times.append(epoch_time)
+            train_epoch_times.append(train_epoch_time)
             samples_per_epoch.append(epoch_samples)
             history.append({
                 "epoch": epoch + 1,
@@ -152,8 +156,9 @@ class PTBXLTrainer:
                 "val_macro_f1": validation_f1,
                 "learning_rate": self.optimizer.param_groups[0]["lr"],
                 "epoch_time_s": epoch_time,
+                "train_epoch_time_s": train_epoch_time,
                 "train_samples": epoch_samples,
-                "train_throughput_sps": epoch_samples / max(epoch_time, 1e-12),
+                "train_throughput_sps": epoch_samples / max(train_epoch_time, 1e-12),
             })
 
             if np.isfinite(validation_auroc) and validation_auroc > best_auroc:
@@ -196,14 +201,17 @@ class PTBXLTrainer:
             "mean_epoch_time_s": (
                 float(np.mean(epoch_times)) if epoch_times else float("nan")
             ),
+            "mean_train_epoch_time_s": (
+                float(np.mean(train_epoch_times)) if train_epoch_times else float("nan")
+            ),
             "mean_samples_per_epoch": (
                 float(np.mean(samples_per_epoch)) if samples_per_epoch else 0.0
             ),
             "mean_train_throughput_sps": (
                 float(np.mean([
                     samples / max(duration, 1e-12)
-                    for samples, duration in zip(samples_per_epoch, epoch_times)
-                ])) if epoch_times else 0.0
+                    for samples, duration in zip(samples_per_epoch, train_epoch_times)
+                ])) if train_epoch_times else 0.0
             ),
             "precision_mode": self.precision_mode,
         }
