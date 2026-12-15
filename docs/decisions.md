@@ -35,3 +35,11 @@ Newest entries are appended. Decisions that change the registered protocol are a
 - Reason: analytical parameter estimates put all four full models near 0.8 to 0.86 million trainable parameters, meeting the intended 10 percent spread while preserving four Transformer layers and the full hybrid branches.
 - Effect on results or claims: exact counts must be computed by count_parameters and checked by the parameter-match test on the installed PyTorch version before training. If the test fails, do not train.
 - Who decided: agent; the configuration remains subject to automated test confirmation.
+
+
+## 2026-12-16, recall probe source separation
+- Decision: every probe sequence uses a KEY beat from one subject and N-only filler beats from a different subject. Filler annotation instances are not reused within one split and distance-specific dataset.
+- Reason: the earlier split-wide N filler pool could draw from the KEY subject, and bootstrapping only the KEY patient did not account for repeated donor patients.
+- Statistical effect: probe intervals use a two-way pigeonhole bootstrap over KEY and filler donor subject groups. Paired comparisons reuse the same two-way weights for both models.
+- Limitation: a probe run stops when the split lacks enough unique filler annotations. The probe remains a synthetic diagnostic and is not clinical evidence.
+- Status: implemented and covered by unit tests; full distance runs remain unexecuted.
