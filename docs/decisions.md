@@ -49,3 +49,9 @@ Newest entries are appended. Decisions that change the registered protocol are a
 - Decision: sample distinct N annotations within each individual filler sequence, but allow the same annotation to be reused across different sequences from the same donor subject.
 - Reason: preventing reuse across all examples can exhaust the fixed test pool for long distances, even when each individual sequence is valid. Reuse across sequences does not create independent patients and is handled by the two-way subject bootstrap.
 - Effect: the requested 512 and 1024 beat distances remain feasible when at least one non-KEY donor has enough N beats for an individual sequence. If no eligible donor exists, the probe stops with an explicit error.
+
+
+## 2026-12-16, dyadic probe bootstrap unit
+- Decision: resample unique physical patients once and apply the same patient multiplicity to both KEY and filler appearances. Each sequence receives the product of its two patient multiplicities.
+- Reason: the same person can appear in different roles across sequences. Independent role resampling would break the dependence induced by that shared physical patient.
+- Effect: paired and seed averaged probe intervals use shared node weights. The bootstrap is symmetric to swapping KEY and filler roles.
