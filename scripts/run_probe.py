@@ -361,9 +361,10 @@ def main():
         },
         "probe_independence_design": (
             "Each sequence uses one KEY patient and one distinct N-only filler "
-            "donor patient. Filler beat annotations are not reused within a "
-            "split and distance specific dataset. Confidence intervals use a "
-            "two way pigeonhole bootstrap over KEY and filler patients."
+            "donor patient. Filler beat annotations are distinct within each "
+            "sequence and may be reused across sequences. Donor patient IDs are "
+            "retained. Confidence intervals independently resample KEY and "
+            "filler patient roles using a two way pigeonhole bootstrap."
         ),
         "new_rows": new_rows,
     })
