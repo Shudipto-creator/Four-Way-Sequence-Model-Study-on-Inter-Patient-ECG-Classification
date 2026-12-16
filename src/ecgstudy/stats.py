@@ -455,12 +455,7 @@ def bootstrap_seed_averaged_accuracy_multiway(
     estimate = float(np.mean([
         np.mean(value) for value in correct.values()
     ]))
-    role_signatures = [tuple(key_values.tolist()), tuple(filler_values.tolist())]
-    role_order = sorted(range(2), key=lambda i: role_signatures[i])
-    role_rng = [None, None]
-    streams = np.random.SeedSequence(seed).spawn(2)
-    for stream_index, role_index in enumerate(role_order):
-        role_rng[role_index] = np.random.default_rng(streams[stream_index])
+    rng = np.random.default_rng(seed)
     scores = np.empty(n_resamples, dtype=np.float64)
     for iteration in range(n_resamples):
         denominator = 0.0
