@@ -76,6 +76,18 @@ else
   TEST_PROBE_DISTANCES=(8 128)
 fi
 
+
+G1_PATH="$RESULTS_ROOT/gates/G1_data_approval.json"
+if [[ ! -f "$G1_PATH" ]]; then
+  echo "G1 requires human review of the processed patient split and class support."
+  echo "Review the processed index and manifest, then run:"
+  echo "python scripts/approve_data_pipeline.py --config \"$CONFIG\" --reason \"Describe the split, exclusions, and class support reviewed.\""
+  exit 2
+fi
+
+python scripts/check_parameter_match.py --config "$CONFIG"
+python scripts/single_batch_overfit.py --config "$CONFIG"
+
 python - "$CONFIG" "$TIER" "$RESULTS_ROOT" <<'PY'
 import json
 import sys
@@ -109,13 +121,7 @@ for name, result in report["models"].items():
 print("G4 approved tier, code revision, config, timing and GPU memory verified.")
 PY
 
-if [[ "$TIER" != "C" && ! -f "$PTBXL_ROOT/ptbxl_database.csv" ]]; then
-  echo "PTB-XL source files are missing. Downloading release 1.0.3."
-  python scripts/download_data.py --config "$CONFIG" --dataset ptbxl
-fi
 
-python scripts/check_parameter_match.py --config "$CONFIG"
-python scripts/single_batch_overfit.py --config "$CONFIG"
 python scripts/select_learning_rates.py --config "$CONFIG"
 
 for WINDOW in "${WINDOWS[@]}"; do
