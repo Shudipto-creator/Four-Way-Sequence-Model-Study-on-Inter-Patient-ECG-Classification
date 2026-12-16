@@ -8,7 +8,7 @@ import pandas as pd
 from scipy.signal import butter, sosfiltfilt
 from ecgstudy.data.labels import AAMI_CLASSES, aami_label
 from ecgstudy.data.splits import MITBIHSplit, split_name_by_record, subject_group
-from ecgstudy.utils import get_git_commit, utc_timestamp
+from ecgstudy.utils import get_git_commit, sha256_file, utc_timestamp
 
 def bandpass_record(
     signal: np.ndarray, sampling_rate: int = 360, low_hz: float = 0.5,
@@ -90,9 +90,19 @@ def preprocess_mitbih(
     assignments = split_name_by_record(split)
     rows: list[dict[str, Any]] = []
     record_metadata: dict[str, dict[str, Any]] = {}
+    raw_file_sha256: dict[str, dict[str, str]] = {}
 
     for record_id in sorted(assignments):
         name = f"{record_id:03d}"
+        source_files = {extension: raw_root / f"{name}.{extension}" for extension in ("hea", "dat", "atr")}
+        missing_sources = [str(path) for path in source_files.values() if not path.is_file()]
+        if missing_sources:
+            raise FileNotFoundError(
+                f"Missing raw MIT-BIH source files for record {name}: {missing_sources}"
+            )
+        raw_file_sha256[name] = {
+            extension: sha256_file(path) for extension, path in source_files.items()
+        }
         signal, samples, symbols = _read_record(raw_root / name, lead_name)
         filtered = bandpass_record(signal, sampling_rate, bandpass_hz[0], bandpass_hz[1], filter_order)
         normalized, mean, std = zscore_record(filtered)
@@ -128,7 +138,8 @@ def preprocess_mitbih(
         "protocol": split.protocol, "lead_name": lead_name, "sampling_rate": sampling_rate,
         "bandpass_hz": list(bandpass_hz), "filter_order": filter_order,
         "normalization": "per_record_zscore", "window_lengths_are_sliced_lazily": True,
-        "record_metadata": record_metadata, "class_support": class_support.to_dict(),
+        "record_metadata": record_metadata, "raw_file_sha256": raw_file_sha256,
+        "class_support": class_support.to_dict(),
         "index_file": index_path.name,
     }
     (out_root / f"manifest_{split.protocol}.json").write_text(
