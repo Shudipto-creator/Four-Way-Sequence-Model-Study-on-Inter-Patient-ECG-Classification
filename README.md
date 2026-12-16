@@ -95,15 +95,17 @@ python scripts/run_experiment.py --demo
 python scripts/download_data.py --dataset mitbih
 python scripts/preprocess.py --dataset mitbih --protocol strict_subject
 
-# 5. Inspect class support and split manifest before any training
-# Open data/processed/manifest_strict_subject.json
-# Review docs/status/G1.md
+# 5. Inspect class support, the split index, and preprocessing manifest
+# Review data/processed/manifest_strict_subject.json and the generated index.
+# Then record your human review. This writes G1 approval evidence.
+python scripts/approve_data_pipeline.py --config configs/base.yaml --reason "Reviewed strict subject split, exclusions, preprocessing manifest, and per class support."
 
-# 6. Run the training-only tiny-set overfit gate
-python scripts/single_batch_overfit.py
+# 6. Verify model parameter matching and run the training only overfit gate
+python scripts/check_parameter_match.py --config configs/base.yaml
+python scripts/single_batch_overfit.py --config configs/base.yaml
 
 # 7. Measure all four models for G4, using training and validation only
-python scripts/measure_baseline.py
+python scripts/measure_baseline.py --config configs/base.yaml
 
 # 8. Review the measured budget and explicitly approve a tier
 python scripts/approve_compute_tier.py --tier C --reason "Record the measured runtime and memory estimate."
