@@ -1,7 +1,7 @@
 """Synthetic exact-recall probe built from patient-separated real MIT-BIH beats.
 
 Each sequence has one KEY patient and one distinct N-only filler donor patient.
-Filler annotations are allocated without reuse within a distance-specific dataset.
+Filler annotations are unique within each individual sequence and may be reused across sequences. The donor patient ID is retained for two-way clustered inference.
 The probe is diagnostic only and is not a clinical task.
 """
 from __future__ import annotations
