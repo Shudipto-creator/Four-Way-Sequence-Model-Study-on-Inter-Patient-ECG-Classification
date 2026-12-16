@@ -4,7 +4,10 @@ from ecgstudy.probe import (
     bootstrap_accuracy_interval,
     bootstrap_accuracy_interval_multiway,
 )
-from ecgstudy.stats import bootstrap_seed_averaged_accuracy_multiway
+from ecgstudy.stats import (
+    bootstrap_seed_averaged_accuracy_multiway,
+    cluster_bootstrap_seed_averaged_paired_accuracy_multiway,
+)
 
 def test_probe_accuracy_bootstrap_uses_subject_clusters():
     y = np.asarray([0, 1, 0, 1, 0, 1])
@@ -108,3 +111,29 @@ def test_per_seed_two_way_bootstrap_is_symmetric_to_swapping_roles():
     )
     assert first[0] == pytest.approx(second[0])
     assert first[1] == pytest.approx(second[1])
+
+
+
+def test_paired_two_way_bootstrap_is_symmetric_to_swapping_roles():
+    y = np.asarray([0, 1, 0, 1, 1, 1, 0, 0])
+    key_groups = np.asarray(["p1", "p1", "p2", "p2", "p3", "p3", "p4", "p4"])
+    filler_groups = np.asarray(["p3", "p4", "p4", "p1", "p1", "p2", "p2", "p3"])
+    predictions_a = {
+        0: np.asarray([0, 0, 0, 1, 0, 1, 1, 0]),
+        1: np.asarray([0, 1, 1, 1, 1, 0, 0, 0]),
+    }
+    predictions_b = {
+        0: np.asarray([0, 1, 0, 0, 1, 1, 0, 0]),
+        1: np.asarray([1, 1, 0, 1, 1, 0, 1, 0]),
+    }
+    first = cluster_bootstrap_seed_averaged_paired_accuracy_multiway(
+        y, predictions_a, predictions_b, key_groups, filler_groups,
+        n_resamples=500, seed=91,
+    )
+    second = cluster_bootstrap_seed_averaged_paired_accuracy_multiway(
+        y, predictions_a, predictions_b, filler_groups, key_groups,
+        n_resamples=500, seed=91,
+    )
+    assert first["difference"] == pytest.approx(second["difference"])
+    assert first["ci_low"] == pytest.approx(second["ci_low"])
+    assert first["ci_high"] == pytest.approx(second["ci_high"])
