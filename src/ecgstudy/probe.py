@@ -99,13 +99,10 @@ def bootstrap_accuracy_interval_multiway(
     filler_values = np.unique(filler_groups)
     if key_values.size < 2 or filler_values.size < 2:
         raise ValueError("At least two KEY patients and two filler donor patients are required")
-    all_subjects, key_inverse = np.unique(
-        np.concatenate([key_groups, filler_groups]), return_inverse=True
-    )
-    filler_inverse = key_inverse[len(key_groups):]
-    key_inverse = key_inverse[:len(key_groups)]
     if np.any(key_groups == filler_groups):
         raise ValueError("KEY and filler patients must be distinct for every sequence")
+    key_values, key_inverse = np.unique(key_groups, return_inverse=True)
+    filler_values, filler_inverse = np.unique(filler_groups, return_inverse=True)
     if n_resamples < 1 or not 0.0 < confidence < 1.0:
         raise ValueError("Require positive resamples and confidence strictly between 0 and 1")
 
@@ -116,15 +113,19 @@ def bootstrap_accuracy_interval_multiway(
         denominator = 0.0
         attempts = 0
         while denominator <= 0 and attempts < 100:
-            sampled_subjects = rng.choice(
-                all_subjects.size, size=all_subjects.size, replace=True
+            sampled_keys = rng.choice(
+                key_values.size, size=key_values.size, replace=True
             )
-            subject_counts = np.bincount(
-                sampled_subjects, minlength=all_subjects.size
+            sampled_fillers = rng.choice(
+                filler_values.size, size=filler_values.size, replace=True
+            )
+            key_counts = np.bincount(
+                sampled_keys, minlength=key_values.size
             ).astype(np.float64)
-            weights = (
-                subject_counts[key_inverse] * subject_counts[filler_inverse]
-            )
+            filler_counts = np.bincount(
+                sampled_fillers, minlength=filler_values.size
+            ).astype(np.float64)
+            weights = key_counts[key_inverse] * filler_counts[filler_inverse]
             denominator = float(weights.sum())
             attempts += 1
         if denominator <= 0:
