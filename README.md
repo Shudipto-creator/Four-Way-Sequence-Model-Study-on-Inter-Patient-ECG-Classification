@@ -124,7 +124,7 @@ python scripts/make_figures.py --results results --config configs/base.yaml
 
 Tier A uses four context lengths and five seeds, with both PTB-XL resolutions. Tier B uses three context lengths and three seeds, with the 100 Hz PTB-XL condition. Tier C is a reduced MIT-BIH study with two context lengths and three seeds. Select the tier only after measured epoch time and memory use are entered in docs/decisions.md. Tier C is not equivalent to the complete registered study.
 
-The Colab notebook is notebooks/run_on_colab.ipynb. It starts with tests and a synthetic demo, then provides the data and training entry points.
+The Colab notebook is [notebooks/run_on_colab.ipynb](notebooks/run_on_colab.ipynb). It starts with tests and a synthetic demo, then provides the data and training entry points. For the local DeepSeek Harness integration, follow [docs/colab_harness_setup.md](docs/colab_harness_setup.md) and start with the [read-only Colab agent prompt](docs/START_COLAB_AGENT_PROMPT.md).
 
 ## Expected data
 
