@@ -164,7 +164,8 @@ def main():
         "total_target_beats": int(len(frame)),
         "subject_groups": int(frame["subject_group"].nunique()),
         "signal_samples": signal_checks,
-        "test_data_used_for_approval": False,
+        "test_labels_inspected_for_data_integrity": True,
+        "test_data_used_for_model_selection": False,
     }
     write_json_atomic(output_path, report)
     print(json.dumps({
