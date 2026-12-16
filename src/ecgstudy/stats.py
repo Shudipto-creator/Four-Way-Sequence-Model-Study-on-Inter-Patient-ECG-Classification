@@ -346,7 +346,15 @@ def cluster_bootstrap_seed_averaged_paired_accuracy_multiway(
     point_b = float(np.mean([
         np.mean(pred_b[run_seed] == y_true) for run_seed in seeds
     ]))
-    rng = np.random.default_rng(seed)
+    # Give each patient role a deterministic random stream based on its
+    # sorted group signature. Swapping KEY and filler roles therefore swaps
+    # the streams instead of changing the finite bootstrap sample.
+    role_signatures = [tuple(key_values.tolist()), tuple(filler_values.tolist())]
+    role_order = sorted(range(2), key=lambda i: role_signatures[i])
+    role_rng = [None, None]
+    streams = np.random.SeedSequence(seed).spawn(2)
+    for stream_index, role_index in enumerate(role_order):
+        role_rng[role_index] = np.random.default_rng(streams[stream_index])
     differences = np.empty(n_resamples, dtype=np.float64)
     correct_a = {
         run_seed: (pred_a[run_seed] == y_true).astype(np.float64)
@@ -360,10 +368,10 @@ def cluster_bootstrap_seed_averaged_paired_accuracy_multiway(
         denominator = 0.0
         attempts = 0
         while denominator <= 0 and attempts < 100:
-            sampled_keys = rng.choice(
+            sampled_keys = role_rng[0].choice(
                 key_values.size, size=key_values.size, replace=True
             )
-            sampled_fillers = rng.choice(
+            sampled_fillers = role_rng[1].choice(
                 filler_values.size, size=filler_values.size, replace=True
             )
             key_counts = np.bincount(
