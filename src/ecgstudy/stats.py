@@ -429,10 +429,11 @@ def bootstrap_seed_averaged_accuracy_multiway(
     key_values, filler_values = np.unique(key_groups), np.unique(filler_groups)
     if key_values.size < 2 or filler_values.size < 2:
         raise ValueError("At least two KEY and two filler donor patients are required")
-    all_subjects, inverse = np.unique(
-        np.concatenate([key_groups, filler_groups]), return_inverse=True
-    )
-    key_inverse, filler_inverse = inverse[:len(key_groups)], inverse[len(key_groups):]
+    # Resample the two patient roles independently. A real subject may appear
+    # as a KEY in one sequence and as a filler donor in another, but the two
+    # sampling axes represent distinct roles in this crossed cluster design.
+    key_values, key_inverse = np.unique(key_groups, return_inverse=True)
+    filler_values, filler_inverse = np.unique(filler_groups, return_inverse=True)
     aligned = {}
     for run_seed, prediction in predictions.items():
         value = np.asarray(prediction, dtype=np.int64)
@@ -455,9 +456,19 @@ def bootstrap_seed_averaged_accuracy_multiway(
         denominator = 0.0
         attempts = 0
         while denominator <= 0 and attempts < 100:
-            sampled = rng.choice(all_subjects.size, size=all_subjects.size, replace=True)
-            counts = np.bincount(sampled, minlength=all_subjects.size).astype(np.float64)
-            weights = counts[key_inverse] * counts[filler_inverse]
+            sampled_keys = rng.choice(
+                key_values.size, size=key_values.size, replace=True
+            )
+            sampled_fillers = rng.choice(
+                filler_values.size, size=filler_values.size, replace=True
+            )
+            key_counts = np.bincount(
+                sampled_keys, minlength=key_values.size
+            ).astype(np.float64)
+            filler_counts = np.bincount(
+                sampled_fillers, minlength=filler_values.size
+            ).astype(np.float64)
+            weights = key_counts[key_inverse] * filler_counts[filler_inverse]
             denominator = float(weights.sum())
             attempts += 1
         if denominator <= 0:
@@ -474,7 +485,7 @@ def bootstrap_seed_averaged_accuracy_multiway(
         "ci_high": float(high),
         "n_key_groups": int(key_values.size),
         "n_filler_groups": int(filler_values.size),
-        "n_subjects_union": int(all_subjects.size),
+        "n_subjects_union": int(np.unique(np.concatenate([key_values, filler_values])).size),
         "n_seeds": int(len(aligned)),
         "n_resamples": int(n_resamples),
         "confidence": confidence,
