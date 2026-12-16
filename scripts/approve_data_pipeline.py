@@ -8,12 +8,13 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from ecgstudy.data.labels import AAMI_CLASSES
+from ecgstudy.data.labels import AAMI_CLASSES, aami_label
 from ecgstudy.data.splits import (
     assert_record_disjoint,
     assert_subject_disjoint,
     load_validation_records,
     resolve_mitbih_splits,
+    subject_group,
 )
 from ecgstudy.utils import (
     get_git_commit,
@@ -61,6 +62,8 @@ def main():
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     if manifest.get("protocol") != protocol:
         raise ValueError("Preprocessing manifest does not use strict_subject.")
+    if manifest.get("index_file") != index_path.name:
+        raise ValueError("Manifest index filename does not match the selected index.")
     if manifest.get("lead_name", "").strip().upper() != str(data_cfg["lead_name"]).strip().upper():
         raise ValueError("Processed ECG lead does not match the registered configuration.")
     if int(manifest.get("sampling_rate", -1)) != int(data_cfg["sampling_rate"]):
@@ -73,7 +76,7 @@ def main():
         raise ValueError("Processed filter order does not match the registered configuration.")
 
     frame = pd.read_csv(index_path)
-    required = {"record", "sample", "label", "split", "subject_group"}
+    required = {"record", "sample", "symbol", "label", "split", "subject_group"}
     missing = required - set(frame.columns)
     if missing:
         raise ValueError(f"Processed index is missing fields: {sorted(missing)}")
@@ -81,6 +84,16 @@ def main():
         raise ValueError("Processed MIT-BIH index contains no target beats.")
     if not set(frame["label"].astype(str)).issubset(AAMI_CLASSES):
         raise ValueError("The processed index contains labels outside the AAMI classes.")
+    mapped_labels = frame["symbol"].astype(str).map(aami_label)
+    if mapped_labels.isna().any() or not np.array_equal(
+        mapped_labels.to_numpy(dtype=str), frame["label"].astype(str).to_numpy()
+    ):
+        raise ValueError("AAMI labels do not match the original annotation symbols.")
+    expected_subjects = frame["record"].astype(int).map(subject_group).astype(str)
+    if not np.array_equal(
+        expected_subjects.to_numpy(), frame["subject_group"].astype(str).to_numpy()
+    ):
+        raise ValueError("Subject group IDs do not match the registered record mapping.")
     if set(frame["record"].astype(int)) != set(expected.all_records):
         raise ValueError("The processed record set does not match the fixed split protocol.")
     if frame.duplicated(["record", "sample"]).any():
@@ -126,15 +139,33 @@ def main():
             raise ValueError(f"Training split has no {required_class} beats.")
         if int(support.loc["validation", required_class]) <= 0:
             raise ValueError(f"Validation split has no {required_class} beats.")
+    record_metadata = manifest.get("record_metadata", {})
+    if set(record_metadata) != {f"{int(record):03d}" for record in expected.all_records}:
+        raise ValueError("Manifest record metadata does not match the registered record set.")
     signal_checks = {}
     for record in expected.all_records:
-        signal_path = signal_dir / f"{int(record):03d}.npy"
+        record_name = f"{int(record):03d}"
+        signal_path = signal_dir / f"{record_name}.npy"
         if not signal_path.is_file():
             raise FileNotFoundError(f"Missing continuous signal cache: {signal_path}")
         signal = np.load(signal_path, mmap_mode="r", allow_pickle=False)
-        if signal.ndim != 1 or not np.isfinite(signal[:min(16, len(signal))]).all():
-            raise ValueError(f"Invalid signal cache for record {record}.")
-        signal_checks[str(record)] = int(signal.shape[0])
+        metadata = record_metadata[record_name]
+        if signal.ndim != 1 or len(signal) == 0:
+            raise ValueError(f"Invalid signal cache shape for record {record}.")
+        if not np.isfinite(signal).all():
+            raise ValueError(f"Signal cache contains non-finite samples for record {record}.")
+        if int(metadata.get("samples", -1)) != int(signal.shape[0]):
+            raise ValueError(f"Manifest sample count does not match record {record}.")
+        if str(metadata.get("lead_name", "")).strip().upper() != str(data_cfg["lead_name"]).strip().upper():
+            raise ValueError(f"Manifest lead metadata does not match record {record}.")
+        if str(metadata.get("split", "")) != expected_split[int(record)]:
+            raise ValueError(f"Manifest split metadata does not match record {record}.")
+        if str(metadata.get("subject_group", "")) != subject_group(int(record)):
+            raise ValueError(f"Manifest patient group does not match record {record}.")
+        record_rows = frame.loc[frame["record"].astype(int) == int(record), "sample"]
+        if record_rows.empty or record_rows.astype(int).min() < 0 or record_rows.astype(int).max() >= len(signal):
+            raise ValueError(f"Annotation sample indices are invalid for record {record}.")
+        signal_checks[record_name] = int(signal.shape[0])
 
     output_path = Path(config["paths"]["results"]) / "gates" / "G1_data_approval.json"
     report = {
