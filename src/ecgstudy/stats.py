@@ -308,7 +308,7 @@ def cluster_bootstrap_seed_averaged_paired_accuracy_multiway(
     confidence: float = 0.95,
     seed: int = 0,
 ) -> dict:
-    """Paired multiway patient bootstrap of accuracy averaged over matched seeds."""
+    """Paired dyadic patient node bootstrap averaged over matched model seeds."""
     y_true = np.asarray(y_true, dtype=np.int64)
     key_groups = np.asarray(key_groups, dtype=str)
     filler_groups = np.asarray(filler_groups, dtype=str)
@@ -414,7 +414,7 @@ def bootstrap_seed_averaged_accuracy_multiway(
     confidence: float = 0.95,
     seed: int = 0,
 ) -> dict:
-    """Two way patient bootstrap of accuracy averaged over matched model seeds."""
+    """Dyadic patient node bootstrap averaged over matched model seeds."""
     y_true = np.asarray(y_true, dtype=np.int64)
     key_groups = np.asarray(key_groups, dtype=str)
     filler_groups = np.asarray(filler_groups, dtype=str)
