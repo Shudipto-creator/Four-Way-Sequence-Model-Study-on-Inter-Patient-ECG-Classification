@@ -2,7 +2,7 @@
 
 A reproducible research study comparing **BiLSTM, Transformer, Mamba, and a gated Mamba-attention hybrid** for ECG arrhythmia classification. It evaluates ECG context length, computational scaling, long-range recall, and a specific gated hybrid design under matched data and evaluation protocols.
 
-> **Research integrity status (16 December 2026):** the implementation, research scripts, and automated tests are in the repository. GitHub Actions has validated installation, compilation, and the unit suite on earlier revisions; reruns are checking the newest probe and reporting changes. No MIT-BIH or PTB-XL training run has been completed in this environment. There are no model scores or empirical performance claims. Results must come from actual runs and be stored in the machine-readable ledgers.
+> **Research integrity status (16 December 2026):** GitHub Actions passed on code revision `9de8e9bf`. The run installed the project, compiled all source and scripts, checked the experiment shell runner, passed all 75 tests, verified the four model parameter spread at 7.12 percent (within the registered 10 percent target), completed the synthetic demo, and smoke tested reporting with no empirical data. This does not validate the PhysioNet data pipeline or CUDA training. No MIT-BIH or PTB-XL training run has been completed in this environment. There are no empirical model scores or performance claims. Results must come from actual runs and be stored in the machine-readable ledgers.
 
 ## Research questions
 
@@ -28,7 +28,7 @@ Never mix rows from these protocols in one result table. The strict protocol is 
 
 - A fixed validation list is committed before training.
 - Patient identity and recording identity are checked separately.
-- Each synthetic recall sequence uses a KEY beat from one subject and N-only filler beats from a different subject. Filler annotations are distinct within each sequence, but may be reused across sequences. Probe confidence intervals resample both patient sources.
+- Each synthetic recall sequence uses a KEY beat from one subject and N-only filler beats from a different subject. Filler annotations are distinct within each sequence, but may be reused across sequences. Probe confidence intervals use a dyadic patient node bootstrap, sharing each physical patient's multiplicity across KEY and filler roles.
 - Continuous records are filtered before beat windows are extracted.
 - The MLII lead is selected by signal name, not channel index.
 - Per-record normalization is explicit and documented as a limitation.
@@ -162,8 +162,8 @@ See docs/references.bib and docs/literature_notes.md. References with unverified
 | Split audit and protocol correction | Implemented, data validation pending |
 | MIT-BIH and PTB-XL loaders | Implemented, dataset validation pending |
 | Four model families and ablation paths | Implemented, parameter match test covered |
-| Training, evaluation, profiling, and reporting scripts | Implemented, current CI rerun pending |
-| Unit and synthetic integration tests | Added, current CI rerun pending |
+| Training, evaluation, profiling, and reporting scripts | Implemented, CI smoke tests passed on revision 9de8e9bf |
+| Unit and synthetic integration tests | 75 passed on revision 9de8e9bf |
 | Single-batch overfit and GPU gates | Scripts added, not run |
 | Full MIT-BIH and PTB-XL experiments | Not run |
 | Empirical report results | Not available yet |
