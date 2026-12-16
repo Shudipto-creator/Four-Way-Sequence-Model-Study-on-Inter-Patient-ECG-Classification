@@ -225,8 +225,9 @@ def main():
     )
     print(
         f"Saved {len(frame)} paired sequence comparisons. "
-        "Each interval uses a two way patient bootstrap over KEY and filler donor subjects, "
-        "with the same subject weights for both models and all matched seeds."
+        "Each interval uses a dyadic patient node bootstrap. Shared patient multiplicities "
+        "are applied across KEY and filler roles, with paired weights for both models "
+        "and all matched seeds."
     )
 
 
