@@ -118,7 +118,7 @@ Training uses inverse-frequency class weights, normalized to mean one and clippe
 
 The main MIT-BIH metric is macro F1 over N, S, V, and F. Per-class precision, sensitivity, F1, support, and confusion matrices are also reported. The five-class result is included only when the Q support meets the registered minimum; otherwise Q is shown separately and excluded from the macro average.
 
-Model results are summarized as mean and standard deviation across seeds. Pairwise differences are estimated using a patient-clustered bootstrap over test subject groups, with 2,000 resamples and a 95 percent percentile interval. Beats are not treated as independent observations. The number of pairwise comparisons is stated, and multiplicity is discussed.
+Model results are summarized as mean and standard deviation across seeds. For the synthetic exact-recall probe, uncertainty is estimated with a two-way pigeonhole bootstrap: KEY patient groups and filler donor patient groups are resampled independently, then their multiplicity weights are combined for each sequence. The same two sets of sampled patient weights are applied to both models in each paired comparison and averaged across matched seeds. This accounts for repeated KEY and filler donors without treating beats or sequences as independent patients. The two-way intervals are diagnostic for the probe and are reported separately from MIT-BIH classification intervals. The number of pairwise comparisons is stated, and multiplicity is discussed.
 
 PTB-XL uses binary cross-entropy with logits. Macro AUROC is the primary metric; class-specific F1 thresholds are selected on validation only. Test labels are not used for threshold selection.
 
