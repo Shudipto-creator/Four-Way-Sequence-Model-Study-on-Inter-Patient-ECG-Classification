@@ -81,7 +81,7 @@ def bootstrap_accuracy_interval_multiway(
     confidence: float = 0.95,
     seed: int = 0,
 ) -> tuple[float, float]:
-    """Two way pigeonhole bootstrap over KEY patients and filler donor patients."""
+    """Node bootstrap for dyadic KEY/filler sequences, preserving shared patients."""
     y_true = np.asarray(y_true, dtype=np.int64)
     y_pred = np.asarray(y_pred, dtype=np.int64)
     key_groups = np.asarray(key_groups, dtype=str)
@@ -101,36 +101,33 @@ def bootstrap_accuracy_interval_multiway(
         raise ValueError("At least two KEY patients and two filler donor patients are required")
     if np.any(key_groups == filler_groups):
         raise ValueError("KEY and filler patients must be distinct for every sequence")
-    key_values, key_inverse = np.unique(key_groups, return_inverse=True)
-    filler_values, filler_inverse = np.unique(filler_groups, return_inverse=True)
+    all_subjects, combined_inverse = np.unique(
+        np.concatenate([key_groups, filler_groups]), return_inverse=True
+    )
+    key_inverse = combined_inverse[:len(key_groups)]
+    filler_inverse = combined_inverse[len(key_groups):]
     if n_resamples < 1 or not 0.0 < confidence < 1.0:
         raise ValueError("Require positive resamples and confidence strictly between 0 and 1")
 
-    role_signatures = [tuple(key_groups.tolist()), tuple(filler_groups.tolist())]
-    role_order = sorted(range(2), key=lambda i: role_signatures[i])
-    role_rng = [None, None]
-    streams = np.random.SeedSequence(seed).spawn(2)
-    for stream_index, role_index in enumerate(role_order):
-        role_rng[role_index] = np.random.default_rng(streams[stream_index])
+    # This is a node bootstrap for dyadic examples. A physical patient can
+    # appear in either role across examples, so one sampled multiplicity per
+    # patient must be applied to both KEY and filler appearances.
+    rng = np.random.default_rng(seed)
     correct = (y_true == y_pred).astype(np.float64)
     scores = np.empty(n_resamples, dtype=np.float64)
     for iteration in range(n_resamples):
         denominator = 0.0
         attempts = 0
         while denominator <= 0 and attempts < 100:
-            sampled_keys = role_rng[0].choice(
-                key_values.size, size=key_values.size, replace=True
+            sampled_subjects = rng.choice(
+                all_subjects.size, size=all_subjects.size, replace=True
             )
-            sampled_fillers = role_rng[1].choice(
-                filler_values.size, size=filler_values.size, replace=True
+            subject_counts = np.bincount(
+                sampled_subjects, minlength=all_subjects.size
+            ).astype(np.float64)
+            weights = (
+                subject_counts[key_inverse] * subject_counts[filler_inverse]
             )
-            key_counts = np.bincount(
-                sampled_keys, minlength=key_values.size
-            ).astype(np.float64)
-            filler_counts = np.bincount(
-                sampled_fillers, minlength=filler_values.size
-            ).astype(np.float64)
-            weights = key_counts[key_inverse] * filler_counts[filler_inverse]
             denominator = float(weights.sum())
             attempts += 1
         if denominator <= 0:
