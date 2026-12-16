@@ -50,6 +50,7 @@ def main():
         load_validation_records(data_cfg["validation_records_file"]),
     )
     root = Path(config["paths"]["processed_data"])
+    raw_root = Path(config["paths"]["raw_data"]) / "mitbih"
     index_path = root / f"mitbih_index_{protocol}.csv"
     manifest_path = root / f"manifest_{protocol}.json"
     signal_dir = root / "signals"
@@ -140,8 +141,12 @@ def main():
         if int(support.loc["validation", required_class]) <= 0:
             raise ValueError(f"Validation split has no {required_class} beats.")
     record_metadata = manifest.get("record_metadata", {})
-    if set(record_metadata) != {f"{int(record):03d}" for record in expected.all_records}:
+    raw_hashes = manifest.get("raw_file_sha256", {})
+    expected_names = {f"{int(record):03d}" for record in expected.all_records}
+    if set(record_metadata) != expected_names:
         raise ValueError("Manifest record metadata does not match the registered record set.")
+    if set(raw_hashes) != expected_names:
+        raise ValueError("Manifest raw file hashes do not match the registered record set.")
     signal_checks = {}
     for record in expected.all_records:
         record_name = f"{int(record):03d}"
@@ -150,6 +155,15 @@ def main():
             raise FileNotFoundError(f"Missing continuous signal cache: {signal_path}")
         signal = np.load(signal_path, mmap_mode="r", allow_pickle=False)
         metadata = record_metadata[record_name]
+        file_hashes = raw_hashes[record_name]
+        if set(file_hashes) != {"hea", "dat", "atr"}:
+            raise ValueError(f"Manifest raw file hashes are incomplete for record {record}.")
+        for extension, expected_hash in file_hashes.items():
+            raw_path = raw_root / f"{record_name}.{extension}"
+            if not raw_path.is_file() or sha256_file(raw_path) != expected_hash:
+                raise ValueError(
+                    f"Raw source file is missing or changed: {raw_path}. Reprocess the dataset."
+                )
         if signal.ndim != 1 or len(signal) == 0:
             raise ValueError(f"Invalid signal cache shape for record {record}.")
         if not np.isfinite(signal).all():
