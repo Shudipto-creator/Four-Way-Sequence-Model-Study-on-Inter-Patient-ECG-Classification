@@ -461,16 +461,21 @@ def bootstrap_seed_averaged_accuracy_multiway(
     estimate = float(np.mean([
         np.mean(value) for value in correct.values()
     ]))
-    rng = np.random.default_rng(seed)
+    role_signatures = [tuple(key_values.tolist()), tuple(filler_values.tolist())]
+    role_order = sorted(range(2), key=lambda i: role_signatures[i])
+    role_rng = [None, None]
+    streams = np.random.SeedSequence(seed).spawn(2)
+    for stream_index, role_index in enumerate(role_order):
+        role_rng[role_index] = np.random.default_rng(streams[stream_index])
     scores = np.empty(n_resamples, dtype=np.float64)
     for iteration in range(n_resamples):
         denominator = 0.0
         attempts = 0
         while denominator <= 0 and attempts < 100:
-            sampled_keys = rng.choice(
+            sampled_keys = role_rng[0].choice(
                 key_values.size, size=key_values.size, replace=True
             )
-            sampled_fillers = rng.choice(
+            sampled_fillers = role_rng[1].choice(
                 filler_values.size, size=filler_values.size, replace=True
             )
             key_counts = np.bincount(
