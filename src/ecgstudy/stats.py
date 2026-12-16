@@ -326,10 +326,13 @@ def cluster_bootstrap_seed_averaged_paired_accuracy_multiway(
     filler_values = np.unique(filler_groups)
     if key_values.size < 2 or filler_values.size < 2:
         raise ValueError("At least two KEY and two filler donor patients are required")
-    # Sample the KEY and filler donor roles independently, even when the
-    # same real patient appears in both roles in different sequences.
-    key_values, key_inverse = np.unique(key_groups, return_inverse=True)
-    filler_values, filler_inverse = np.unique(filler_groups, return_inverse=True)
+    # Node bootstrap for dyadic examples. A physical patient may occur in
+    # either role, so one multiplicity is shared across KEY and filler uses.
+    all_subjects, combined_inverse = np.unique(
+        np.concatenate([key_groups, filler_groups]), return_inverse=True
+    )
+    key_inverse = combined_inverse[:len(key_groups)]
+    filler_inverse = combined_inverse[len(key_groups):]
     seeds = sorted(predictions_a)
     pred_a, pred_b = {}, {}
     for run_seed in seeds:
@@ -346,15 +349,7 @@ def cluster_bootstrap_seed_averaged_paired_accuracy_multiway(
     point_b = float(np.mean([
         np.mean(pred_b[run_seed] == y_true) for run_seed in seeds
     ]))
-    # Give each patient role a deterministic random stream based on its
-    # sorted group signature. Swapping KEY and filler roles therefore swaps
-    # the streams instead of changing the finite bootstrap sample.
-    role_signatures = [tuple(key_groups.tolist()), tuple(filler_groups.tolist())]
-    role_order = sorted(range(2), key=lambda i: role_signatures[i])
-    role_rng = [None, None]
-    streams = np.random.SeedSequence(seed).spawn(2)
-    for stream_index, role_index in enumerate(role_order):
-        role_rng[role_index] = np.random.default_rng(streams[stream_index])
+    rng = np.random.default_rng(seed)
     differences = np.empty(n_resamples, dtype=np.float64)
     correct_a = {
         run_seed: (pred_a[run_seed] == y_true).astype(np.float64)
@@ -368,19 +363,15 @@ def cluster_bootstrap_seed_averaged_paired_accuracy_multiway(
         denominator = 0.0
         attempts = 0
         while denominator <= 0 and attempts < 100:
-            sampled_keys = role_rng[0].choice(
-                key_values.size, size=key_values.size, replace=True
+            sampled_subjects = rng.choice(
+                all_subjects.size, size=all_subjects.size, replace=True
             )
-            sampled_fillers = role_rng[1].choice(
-                filler_values.size, size=filler_values.size, replace=True
+            subject_counts = np.bincount(
+                sampled_subjects, minlength=all_subjects.size
+            ).astype(np.float64)
+            weights = (
+                subject_counts[key_inverse] * subject_counts[filler_inverse]
             )
-            key_counts = np.bincount(
-                sampled_keys, minlength=key_values.size
-            ).astype(np.float64)
-            filler_counts = np.bincount(
-                sampled_fillers, minlength=filler_values.size
-            ).astype(np.float64)
-            weights = key_counts[key_inverse] * filler_counts[filler_inverse]
             denominator = float(weights.sum())
             attempts += 1
         if denominator <= 0:
@@ -405,8 +396,8 @@ def cluster_bootstrap_seed_averaged_paired_accuracy_multiway(
         "difference": point_a - point_b,
         "ci_low": float(low),
         "ci_high": float(high),
-        "n_key_groups": int(key_values.size),
-        "n_filler_groups": int(filler_values.size),
+        "n_key_groups": int(np.unique(key_groups).size),
+        "n_filler_groups": int(np.unique(filler_groups).size),
         "n_seeds": int(len(seeds)),
         "n_resamples": int(n_resamples),
         "confidence": confidence,
@@ -440,11 +431,14 @@ def bootstrap_seed_averaged_accuracy_multiway(
     key_values, filler_values = np.unique(key_groups), np.unique(filler_groups)
     if key_values.size < 2 or filler_values.size < 2:
         raise ValueError("At least two KEY and two filler donor patients are required")
-    # Resample the two patient roles independently. A real subject may appear
-    # as a KEY in one sequence and as a filler donor in another, but the two
-    # sampling axes represent distinct roles in this crossed cluster design.
-    key_values, key_inverse = np.unique(key_groups, return_inverse=True)
-    filler_values, filler_inverse = np.unique(filler_groups, return_inverse=True)
+    # One patient multiplicity is shared across both roles in this dyadic
+    # design, preserving dependence when a patient is KEY in some rows and
+    # filler donor in others.
+    all_subjects, combined_inverse = np.unique(
+        np.concatenate([key_groups, filler_groups]), return_inverse=True
+    )
+    key_inverse = combined_inverse[:len(key_groups)]
+    filler_inverse = combined_inverse[len(key_groups):]
     aligned = {}
     for run_seed, prediction in predictions.items():
         value = np.asarray(prediction, dtype=np.int64)
@@ -472,19 +466,15 @@ def bootstrap_seed_averaged_accuracy_multiway(
         denominator = 0.0
         attempts = 0
         while denominator <= 0 and attempts < 100:
-            sampled_keys = role_rng[0].choice(
-                key_values.size, size=key_values.size, replace=True
+            sampled_subjects = rng.choice(
+                all_subjects.size, size=all_subjects.size, replace=True
             )
-            sampled_fillers = role_rng[1].choice(
-                filler_values.size, size=filler_values.size, replace=True
+            subject_counts = np.bincount(
+                sampled_subjects, minlength=all_subjects.size
+            ).astype(np.float64)
+            weights = (
+                subject_counts[key_inverse] * subject_counts[filler_inverse]
             )
-            key_counts = np.bincount(
-                sampled_keys, minlength=key_values.size
-            ).astype(np.float64)
-            filler_counts = np.bincount(
-                sampled_fillers, minlength=filler_values.size
-            ).astype(np.float64)
-            weights = key_counts[key_inverse] * filler_counts[filler_inverse]
             denominator = float(weights.sum())
             attempts += 1
         if denominator <= 0:
@@ -501,7 +491,7 @@ def bootstrap_seed_averaged_accuracy_multiway(
         "ci_high": float(high),
         "n_key_groups": int(key_values.size),
         "n_filler_groups": int(filler_values.size),
-        "n_subjects_union": int(np.unique(np.concatenate([key_values, filler_values])).size),
+        "n_subjects_union": int(all_subjects.size),
         "n_seeds": int(len(aligned)),
         "n_resamples": int(n_resamples),
         "confidence": confidence,
