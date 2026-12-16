@@ -76,6 +76,10 @@ else
   TEST_PROBE_DISTANCES=(8 128)
 fi
 
+if [[ "$TIER" != "C" && ! -f "$PTBXL_ROOT/ptbxl_database.csv" ]]; then
+  echo "PTB-XL source files are missing. Downloading the registered release."
+  python scripts/download_data.py --config "$CONFIG" --dataset ptbxl
+fi
 
 G1_PATH="$RESULTS_ROOT/gates/G1_data_approval.json"
 if [[ ! -f "$G1_PATH" ]]; then
