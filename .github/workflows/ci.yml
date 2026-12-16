@@ -28,7 +28,7 @@ jobs:
             https://github.com/Shudipto-creator/Four-Way-Sequence-Model-Study-on-Inter-Patient-ECG-Classification/archive/${GITHUB_SHA}.tar.gz \
             | tar -xz --strip-components=1 -C source
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: "3.11"
           cache: pip
