@@ -78,7 +78,7 @@ def test_seed_averaged_probe_accuracy_uses_multiway_patient_bootstrap():
 
 
 
-def test_two_way_bootstrap_is_symmetric_to_swapping_patient_roles():
+def test_node_bootstrap_is_symmetric_to_swapping_patient_roles():
     y = np.asarray([0, 1, 0, 1, 1, 1, 0, 0])
     key_groups = np.asarray(["p1", "p1", "p2", "p2", "p3", "p3", "p4", "p4"])
     filler_groups = np.asarray(["p3", "p4", "p4", "p1", "p1", "p2", "p2", "p3"])
@@ -98,7 +98,7 @@ def test_two_way_bootstrap_is_symmetric_to_swapping_patient_roles():
 
 
 
-def test_per_seed_two_way_bootstrap_is_symmetric_to_swapping_roles():
+def test_per_seed_node_bootstrap_is_symmetric_to_swapping_roles():
     y = np.asarray([0, 1, 0, 1, 1, 1, 0, 0])
     prediction = np.asarray([0, 0, 0, 1, 0, 1, 1, 0])
     key_groups = np.asarray(["p1", "p1", "p2", "p2", "p3", "p3", "p4", "p4"])
@@ -114,7 +114,7 @@ def test_per_seed_two_way_bootstrap_is_symmetric_to_swapping_roles():
 
 
 
-def test_paired_two_way_bootstrap_is_symmetric_to_swapping_roles():
+def test_paired_node_bootstrap_is_symmetric_to_swapping_roles():
     y = np.asarray([0, 1, 0, 1, 1, 1, 0, 0])
     key_groups = np.asarray(["p1", "p1", "p2", "p2", "p3", "p3", "p4", "p4"])
     filler_groups = np.asarray(["p3", "p4", "p4", "p1", "p1", "p2", "p2", "p3"])
