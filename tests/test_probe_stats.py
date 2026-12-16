@@ -92,3 +92,19 @@ def test_two_way_bootstrap_is_symmetric_to_swapping_patient_roles():
     assert first["estimate"] == pytest.approx(second["estimate"])
     assert first["ci_low"] == pytest.approx(second["ci_low"])
     assert first["ci_high"] == pytest.approx(second["ci_high"])
+
+
+
+def test_per_seed_two_way_bootstrap_is_symmetric_to_swapping_roles():
+    y = np.asarray([0, 1, 0, 1, 1, 1, 0, 0])
+    prediction = np.asarray([0, 0, 0, 1, 0, 1, 1, 0])
+    key_groups = np.asarray(["p1", "p1", "p2", "p2", "p3", "p3", "p4", "p4"])
+    filler_groups = np.asarray(["p3", "p4", "p4", "p1", "p1", "p2", "p2", "p3"])
+    first = bootstrap_accuracy_interval_multiway(
+        y, prediction, key_groups, filler_groups, n_resamples=500, seed=83,
+    )
+    second = bootstrap_accuracy_interval_multiway(
+        y, prediction, filler_groups, key_groups, n_resamples=500, seed=83,
+    )
+    assert first[0] == pytest.approx(second[0])
+    assert first[1] == pytest.approx(second[1])
