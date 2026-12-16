@@ -51,8 +51,22 @@ if [[ ! -f "$MITBIH_ROOT/100.hea" ]]; then
   echo "MIT-BIH source records are missing. Downloading the open PhysioNet database."
   python scripts/download_data.py --config "$CONFIG" --dataset mitbih
 fi
-if [[ ! -f "$PROCESSED_ROOT/manifest_$PROTOCOL.json" ]]; then
-  echo "Preprocessing MIT-BIH using protocol $PROTOCOL."
+MANIFEST_PATH="$PROCESSED_ROOT/manifest_$PROTOCOL.json"
+REPROCESS_REQUIRED=0
+if [[ ! -f "$MANIFEST_PATH" ]]; then
+  REPROCESS_REQUIRED=1
+else
+  python - "$MANIFEST_PATH" <<'PY' || REPROCESS_REQUIRED=1
+import json
+import sys
+from pathlib import Path
+manifest = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+if not manifest.get("raw_file_sha256"):
+    raise SystemExit(1)
+PY
+fi
+if [[ "$REPROCESS_REQUIRED" == "1" ]]; then
+  echo "Preprocessing MIT-BIH with raw source hashes for data provenance."
   python scripts/preprocess.py --config "$CONFIG" --protocol "$PROTOCOL"
 fi
 
