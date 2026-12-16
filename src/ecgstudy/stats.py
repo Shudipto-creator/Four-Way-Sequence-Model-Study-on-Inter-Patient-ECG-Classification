@@ -349,7 +349,7 @@ def cluster_bootstrap_seed_averaged_paired_accuracy_multiway(
     # Give each patient role a deterministic random stream based on its
     # sorted group signature. Swapping KEY and filler roles therefore swaps
     # the streams instead of changing the finite bootstrap sample.
-    role_signatures = [tuple(key_values.tolist()), tuple(filler_values.tolist())]
+    role_signatures = [tuple(key_groups.tolist()), tuple(filler_groups.tolist())]
     role_order = sorted(range(2), key=lambda i: role_signatures[i])
     role_rng = [None, None]
     streams = np.random.SeedSequence(seed).spawn(2)
