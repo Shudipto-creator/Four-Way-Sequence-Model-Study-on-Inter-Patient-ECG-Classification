@@ -1,5 +1,6 @@
 import copy
 
+import pytest
 import torch
 from torch import nn
 from torch.utils.data import DataLoader, TensorDataset
@@ -66,3 +67,36 @@ def test_training_history_reports_samples_and_throughput():
     assert result["mean_train_throughput_sps"] > 0
     assert result["history"][0]["train_samples"] == 6
     assert result["history"][0]["train_throughput_sps"] > 0
+
+
+
+def _trainer_for_cuda_precision_selection():
+    """Create a CPU trainer and mock its device for precision policy tests."""
+    trainer = Trainer(TinyClassifier(), device="cpu", precision="fp32")
+    trainer.device = torch.device("cuda")
+    return trainer
+
+
+def test_auto_precision_uses_fp16_on_turing_even_if_torch_reports_bf16(monkeypatch):
+    trainer = _trainer_for_cuda_precision_selection()
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device=None: (7, 5))
+    monkeypatch.setattr(torch.cuda, "is_bf16_supported", lambda: True)
+
+    assert trainer._select_precision("auto") == "fp16"
+
+
+def test_auto_precision_uses_bf16_on_ampere_with_native_support(monkeypatch):
+    trainer = _trainer_for_cuda_precision_selection()
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device=None: (8, 0))
+    monkeypatch.setattr(torch.cuda, "is_bf16_supported", lambda: True)
+
+    assert trainer._select_precision("auto") == "bf16"
+
+
+def test_explicit_bf16_is_rejected_on_turing(monkeypatch):
+    trainer = _trainer_for_cuda_precision_selection()
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device=None: (7, 5))
+    monkeypatch.setattr(torch.cuda, "is_bf16_supported", lambda: True)
+
+    with pytest.raises(RuntimeError, match="native BF16 support"):
+        trainer._select_precision("bf16")
