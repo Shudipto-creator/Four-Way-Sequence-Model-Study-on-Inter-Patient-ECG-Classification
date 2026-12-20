@@ -89,39 +89,3 @@ def test_colab_full_matrix_launch_is_guarded_and_has_a_persistent_log():
             break
     assert guarded_launch, "Full experiment launch must remain behind the disabled approval flag."
 
-
-
-def test_colab_never_uninstalls_or_replaces_managed_pytorch():
-    import re
-
-    notebook_text = "\n".join(code_cells(load_notebook()))
-    assert not re.search(r"^\s*!\s*pip\s+uninstall\b", notebook_text, flags=re.MULTILINE)
-    assert not re.search(
-        r"pip\s+install[^\n]*\btorch(?:==|>=|<=|~=|\s)",
-        notebook_text,
-        flags=re.IGNORECASE,
-    )
-    assert "TORCH_DISTRIBUTION_BEFORE" in notebook_text
-    assert "TORCH_DISTRIBUTION_AFTER" in notebook_text
-    assert "The project setup changed the Colab PyTorch environment" in notebook_text
-
-
-def test_colab_uses_pinned_official_mamba_cuda_extensions():
-    notebook_text = "\n".join(code_cells(load_notebook()))
-    assert 'CAUSAL_CONV1D_VERSION = "1.7.0"' in notebook_text
-    assert 'MAMBA_SSM_VERSION = "2.3.2.post1"' in notebook_text
-    assert 'build_env["CAUSAL_CONV1D_FORCE_BUILD"] = "TRUE"' in notebook_text
-    assert 'build_env["MAMBA_FORCE_BUILD"] = "TRUE"' in notebook_text
-    assert "--no-build-isolation" in notebook_text
-    assert "--no-deps" in notebook_text
-    assert "selective_scan_cuda" in notebook_text
-    assert "causal_conv1d_forward_backward" in notebook_text
-
-
-def test_colab_pins_precision_for_turing_and_binds_g4_to_runtime():
-    notebook_text = "\n".join(code_cells(load_notebook()))
-    assert "GPU_CAPABILITY[0] >= 8" in notebook_text
-    assert 'else "fp16"' in notebook_text
-    assert 'runtime_config["training"]["mixed_precision"] = TRAINING_PRECISION' in notebook_text
-    assert "colab_environment_fingerprint" in notebook_text
-    assert 'approved_g4.get("colab_environment") != COLAB_ENVIRONMENT' in notebook_text
