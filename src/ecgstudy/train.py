@@ -68,16 +68,33 @@ class Trainer:
             "cuda", enabled=self.device.type == "cuda" and self.precision_mode == "fp16"
         )
 
+    def _supports_native_bf16(self) -> bool:
+        """Return True only when the active GPU has native BF16 hardware support.
+
+        torch.cuda.is_bf16_supported() may report emulated support on older
+        architectures. Turing GPUs such as the Tesla T4 (SM 7.5) do not have
+        native BF16 Tensor Core support, so capability 8.0 or newer is required.
+        """
+        if self.device.type != "cuda":
+            return False
+        major, _minor = torch.cuda.get_device_capability(self.device)
+        return major >= 8 and bool(torch.cuda.is_bf16_supported())
+
     def _select_precision(self, requested: str) -> str:
         if self.device.type != "cuda" or requested == "fp32":
             return "fp32"
+        native_bf16 = self._supports_native_bf16()
         if requested == "bf16":
-            if not torch.cuda.is_bf16_supported():
-                raise RuntimeError("bf16 was requested but this CUDA device does not support it")
+            if not native_bf16:
+                capability = torch.cuda.get_device_capability(self.device)
+                raise RuntimeError(
+                    "bf16 was requested but this GPU does not provide native "
+                    f"BF16 support (compute capability {capability[0]}.{capability[1]})."
+                )
             return "bf16"
         if requested == "fp16":
             return "fp16"
-        return "bf16" if torch.cuda.is_bf16_supported() else "fp16"
+        return "bf16" if native_bf16 else "fp16"
 
     def _autocast(self):
         if self.device.type != "cuda" or self.precision_mode == "fp32":
