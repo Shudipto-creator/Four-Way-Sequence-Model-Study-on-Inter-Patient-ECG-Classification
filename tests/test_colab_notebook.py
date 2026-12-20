@@ -94,10 +94,10 @@ def test_colab_full_matrix_launch_is_guarded_and_has_a_persistent_log():
 def test_colab_never_uninstalls_or_replaces_managed_pytorch():
     import re
 
-    notebook_text = "\\n".join(code_cells(load_notebook()))
-    assert not re.search(r"^\\s*!\\s*pip\\s+uninstall\\b", notebook_text, flags=re.MULTILINE)
+    notebook_text = "\n".join(code_cells(load_notebook()))
+    assert not re.search(r"^\s*!\s*pip\s+uninstall\b", notebook_text, flags=re.MULTILINE)
     assert not re.search(
-        r"pip\\s+install[^\\n]*\\btorch(?:==|>=|<=|~=|\\s)",
+        r"pip\s+install[^\n]*\btorch(?:==|>=|<=|~=|\s)",
         notebook_text,
         flags=re.IGNORECASE,
     )
@@ -107,7 +107,7 @@ def test_colab_never_uninstalls_or_replaces_managed_pytorch():
 
 
 def test_colab_uses_pinned_official_mamba_cuda_extensions():
-    notebook_text = "\\n".join(code_cells(load_notebook()))
+    notebook_text = "\n".join(code_cells(load_notebook()))
     assert 'CAUSAL_CONV1D_VERSION = "1.7.0"' in notebook_text
     assert 'MAMBA_SSM_VERSION = "2.3.2.post1"' in notebook_text
     assert 'build_env["CAUSAL_CONV1D_FORCE_BUILD"] = "TRUE"' in notebook_text
@@ -119,7 +119,7 @@ def test_colab_uses_pinned_official_mamba_cuda_extensions():
 
 
 def test_colab_pins_precision_for_turing_and_binds_g4_to_runtime():
-    notebook_text = "\\n".join(code_cells(load_notebook()))
+    notebook_text = "\n".join(code_cells(load_notebook()))
     assert "GPU_CAPABILITY[0] >= 8" in notebook_text
     assert 'else "fp16"' in notebook_text
     assert 'runtime_config["training"]["mixed_precision"] = TRAINING_PRECISION' in notebook_text
