@@ -55,3 +55,11 @@ Newest entries are appended. Decisions that change the registered protocol are a
 - Decision: resample unique physical patients once and apply the same patient multiplicity to both KEY and filler appearances. Each sequence receives the product of its two patient multiplicities.
 - Reason: the same person can appear in different roles across sequences. Independent role resampling would break the dependence induced by that shared physical patient.
 - Effect: paired and seed averaged probe intervals use shared node weights. The bootstrap is symmetric to swapping KEY and filler roles.
+
+
+## 2026-12-23, G3 batch composition with sparse Q support
+- Decision: retain the 64-example G3 batch and balance it without replacement over the four registered primary metric labels N, S, V, and F, with 16 examples per class. Record full training support for all five AAMI labels, including Q, in the G3 report.
+- Options considered: duplicate the four available Q beats; reduce the total batch to 20; balance all five labels with replacement; use the four registered primary metric classes.
+- Reason: Q is retained as the fifth model output and in all full training/evaluation data, but the strict-subject training split contains only four Q examples. Duplicating beats would make the overfit batch artificially repeated, while reducing the batch would change the documented 64-example G3 gate. The four-class primary metric definition provides a defensible sampling basis without changing the model architecture or full experiment dataset.
+- Effect on results or claims: G3 establishes fit on the primary metric classes only. It does not establish that Q can be fitted or generalized. Q support and metrics remain explicitly reported. The 98 percent for three consecutive epochs criterion and training-only restriction are unchanged.
+- Provenance: source revision changed before model training. Regenerate G1 and G2 evidence for the new revision.
