@@ -32,3 +32,12 @@ No performance value, confidence interval, fitted slope, or figure derived from 
 - **Inference:** confidence intervals use a two-way pigeonhole bootstrap over KEY patient and filler donor patient. Paired model comparisons use the same KEY and filler patient weights for both models and average over matched training seeds.
 - **Effect:** the probe remains synthetic and non-clinical. It now has explicit patient source separation and a bootstrap that accounts for both patient sources. A distance run must stop with a clear error if it cannot allocate enough unique filler annotations.
 - **Evidence:** tests verify distinct KEY and filler patients, no repeated filler annotations, and two-way bootstrap behavior.
+
+
+## Amendment A5, 2026-12-23: G3 batch composition under sparse Q support
+
+- **Issue:** The fixed G3 requirement is a 64-example training-only overfit batch. The implementation initially divided 64 examples across all five AAMI labels, requiring 12 or 13 unique examples per label. The strict-subject training split contains only 4 Q examples, so this implementation cannot construct the specified batch without duplication.
+- **Decision:** Keep the G3 batch size at 64 and balance it without replacement over the four registered primary MIT-BIH metric classes N, S, V, and F (16 examples per class). This follows the study's primary macro-F1 definition. Q remains the fifth model output and remains present in the complete processed and training datasets. Its training support is recorded in the G3 evidence; it is not synthetically duplicated or silently discarded from the study.
+- **Gate criteria:** All four model families must still reach at least 98 percent training accuracy for three consecutive epochs on the same 64 examples. G3 continues to use training records only. Validation and test data remain untouched.
+- **Effect on claims:** G3 verifies that all four five-logit architectures can fit a balanced batch for the primary metric classes. It does not demonstrate that the models can fit Q. Q performance and support must be reported separately, following the registered sparse-class rule.
+- **Provenance:** This is a documented clarification of the G3 engineering gate before any full model training. Because source code changes, G1 and G2 evidence must be regenerated against the new exact source revision before G3 is run.
