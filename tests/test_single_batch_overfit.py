@@ -1,11 +1,22 @@
 """Tests for the G3 training-only balanced subset."""
 from __future__ import annotations
 
+import importlib.util
+from pathlib import Path
+
 import numpy as np
 import pytest
 
 from ecgstudy.data.labels import AAMI_CLASSES, AAMI_MACRO_CLASSES
-from scripts.single_batch_overfit import balanced_subset
+
+
+SCRIPT_PATH = Path(__file__).resolve().parents[1] / "scripts" / "single_batch_overfit.py"
+SPEC = importlib.util.spec_from_file_location("g3_single_batch_overfit", SCRIPT_PATH)
+if SPEC is None or SPEC.loader is None:
+    raise ImportError(f"Cannot load G3 script from {SCRIPT_PATH}")
+G3_MODULE = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(G3_MODULE)
+balanced_subset = G3_MODULE.balanced_subset
 
 
 def test_g3_selects_64_unique_examples_balanced_over_primary_classes():
