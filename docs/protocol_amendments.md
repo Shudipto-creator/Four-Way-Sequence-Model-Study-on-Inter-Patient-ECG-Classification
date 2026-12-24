@@ -62,3 +62,12 @@ No performance value, confidence interval, fitted slope, or figure derived from 
 **Implementation.** The config declares primary_classes as N, S, V, F and Q as excluded from the primary task. The MIT-BIH dataset loader filters to the configured primary classes and reports excluded-class support. The model factory uses the configured four logits for MIT-BIH. Learning-rate selection, parameter matching, G3, G4, inference profiling, checkpoint reproduction and interpretability loading use the same class policy. PTB-XL and synthetic demo tasks retain their independently specified output dimensions.
 
 **Effect on previous artifacts.** Previous five-logit MIT-BIH checkpoints, parameter counts, G2/G3/G4 approvals, learning-rate files, run manifests and result ledgers do not apply to this revised protocol. Do not resume or combine them with the four-class run. Reprocess and review G1, then regenerate all later gates and tuning artifacts on the new source and configuration revision.
+
+
+## Amendment A8, 2026-12-25: include 2026 multi-beat and patient-wise split comparators
+
+**Issue.** The literature audit identified Diao et al. (2026), a multi-beat multi-scale SE-attention model with reported MIT-BIH and INCART results, and Movassaghpour et al. (2026), HAT-ECG, which reports a separate patient-wise MIT-BIH evaluation. These works predate final training of this project and materially narrow the novelty claim.
+
+**Decision.** These studies are added to the related-work bibliography and research landscape. Diao et al. is treated as a direct multi-beat comparator, but its three-class N/S/V task and T-to-T sequence segmentation are not numerically comparable to this project's four-class N/S/V/F R-peak-centred windows. HAT-ECG's Table 12 is flagged because it places record 201 in training and record 202 in testing; PhysioNet identifies these two recordings as the same subject. The table therefore appears inconsistent with strict subject independence unless an alternative patient mapping is documented.
+
+**Effect.** No result from either article is treated as a directly comparable baseline. The CNN baseline in this project must use multi-scale morphology features, not an intentionally weak plain convolution stack. The related-work section must distinguish claimed patient-wise protocols from verified record-to-subject mappings.

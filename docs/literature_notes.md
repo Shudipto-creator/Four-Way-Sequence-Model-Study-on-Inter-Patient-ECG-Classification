@@ -114,3 +114,21 @@ The final bibliography must include only sources whose authors, title, year, ven
 ### Reporting guidance
 **Citation:** Collins et al. "TRIPOD+AI statement: updated guidance for reporting clinical prediction models that use regression or machine learning methods." BMJ 385 (2024), e078378. DOI: 10.1136/bmj-2023-078378.
 **Relevance:** Use the checklist for transparent reporting of intended use, participants, data sources, model development, evaluation, missing data, fairness and limitations. This project is a retrospective methods benchmark, not a clinical prediction model validation; apply relevant reporting items without claiming clinical readiness.
+
+
+## Directly overlapping 2026 journal studies identified in the final audit
+
+### Diao et al. (2026), multi-beat sequential ECG model
+**Citation:** Lisong Diao, Zhen Zhang, Hongpeng Tian, Yinpu Ma, Youhao Li, Weitao Huang, Junjie Zhang, Shengli Pei. "A SE-attention-guided multi-scale sequential model for multi-beat sequence ECG classification." *Biomedical Signal Processing and Control* 123, Part A, 110581 (1 September 2026). DOI: 10.1016/j.bspc.2026.110581.
+**Relevance:** This is a direct 2026 competitor to a context and sequence study. It uses a multi-scale convolutional module, squeeze-and-excitation channel attention, and focal loss with label smoothing. The publisher abstract reports 99.64% MIT-BIH accuracy, 95.6% S-class F1 and 93.5% S precision, and an INCART evaluation with 99.61% accuracy and macro F1 0.990 for a three-superclass task. The paper highlights 365K parameters and T-to-T segmentation.
+**Important non-comparability:** Its conclusion describes an N/S/V task. The present protocol includes N/S/V/F. The segmentation unit and model input are also different from fixed R-peak-centred 0.8 to 12 second single-lead windows. The reported percentages must not be compared as if they came from the same task, label mapping, split, or prediction unit. The full split details and cross-dataset label harmonization must be checked before relying on the headline scores.
+**Research implication:** A single-scale generic 1D CNN is not a sufficiently strong morphology baseline. Add a multi-scale convolutional baseline, preferably with a documented SE or channel-attention variant, and provide parameter and compute budgets. Treat this paper as a required direct comparator in the related work.
+**Verification:** Elsevier publisher record and abstract.
+
+### Movassaghpour, Kargar, and Bayani (2026), HAT-ECG
+**Citation:** Shahin Sharbaf Movassaghpour, Masoud Kargar, Ali Bayani. "HAT-ECG: Hybrid autoencoder-transformer architecture for ECG arrhythmia classification." *Physiological Reports* 14(12), e70990 (2026). DOI: 10.14814/phy2.70990.
+**Relevance:** This is a journal article with beat-wise MIT-BIH, INCART and PTB diagnostic evaluations, and a separate purported patient-wise MIT-BIH experiment. It reports 90.81% accuracy and 92.61% F1 in that patient-wise experiment. The article also reports a 5-class beat-wise MIT-BIH result, and three-class AAMI performance on INCART.
+**Critical split audit:** The article's Table 12 labels record identifiers as patient IDs and places record 201 in the training set while record 202 is in the test set. PhysioNet's MIT-BIH database documentation explicitly states that records 201 and 202 originate from the same subject. Thus, using the official database identity, the published Table 12 appears to split one person across training and testing despite the article's claim of disjoint subjects. This discrepancy must be disclosed when discussing its patient-wise score. Do not call the published patient-wise partition definitively independent without clarification from the authors or a documented alternative subject mapping.
+**Research implication:** The present split's explicit grouping of records 201 and 202 is an important design feature. A strict-split comparison should publish the exact record-to-subject mapping, not just two lists of record numbers. The HAT-ECG patient-wise score is not directly comparable anyway because the project's primary task is four classes, and its precise label support and split need to be harmonized.
+**Verification:** PubMed and Wiley publisher abstract, full-text Table 12 text, and PhysioNet MIT-BIH database description.
+

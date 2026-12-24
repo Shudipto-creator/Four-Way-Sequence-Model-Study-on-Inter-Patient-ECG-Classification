@@ -94,3 +94,18 @@ Three-point log-log slopes over finite synthetic lengths are descriptive empiric
 ## Acceptance rule
 
 This repository is not called publication-ready because it has many models, tests or commits. It becomes ready for final training only when the above design decisions are explicit, implementations are covered by tests, the complete CI workflow passes, the notebook and source hashes match, and the test cohort remains untouched by all selection decisions. Publication acceptance cannot be guaranteed by engineering work alone.
+
+
+## Two additional direct 2026 journal comparators
+
+### Multi-beat SE-attention model
+
+Diao et al. (2026), *Biomedical Signal Processing and Control* 123, 110581, DOI 10.1016/j.bspc.2026.110581, is a direct multi-beat context competitor. It combines multi-scale convolution, squeeze-and-excitation attention and focal loss with label smoothing. The abstract reports 99.64% MIT-BIH accuracy, 95.6% S-class F1, and external INCART results on a three-superclass task. Its conclusion identifies N, S and V as the target classes. These results are not directly comparable to our four-class N/S/V/F protocol, and its T-to-T segmentation differs from our annotation-centred fixed windows. Its existence rules out any claim that our study is the first multi-beat sequence ECG approach. It also raises the bar for our CNN control: use a multi-scale convolutional baseline rather than an intentionally weak plain CNN. Publisher abstract: https://doi.org/10.1016/j.bspc.2026.110581.
+
+### HAT-ECG and the 201/202 split discrepancy
+
+Movassaghpour et al. (2026), *Physiological Reports* 14(12), e70990, DOI 10.14814/phy2.70990, reports a separate MIT-BIH patient-wise experiment with 90.81% accuracy and 92.61% F1, alongside beat-wise MIT-BIH, INCART and PTB experiments. However, Table 12 lists record 201 in the training group and record 202 in the test group. PhysioNet explicitly identifies those records as coming from the same subject. Unless the authors used a different verified patient mapping, the listed partition does not satisfy subject independence. This is a concrete reason that record IDs alone are insufficient evidence of a patient-disjoint split. Discuss the reported result with this qualification rather than treating it as a clean strict-subject benchmark. PubMed record: https://pubmed.ncbi.nlm.nih.gov/42338216/. PhysioNet database page: https://physionet.org/content/mitdb/1.0.0/.
+
+## Revised novelty boundary
+
+Do not claim novelty for Mamba on ECG, multi-beat context, CNN plus recurrent context, attention over ECG beats, hybrid SSM and attention, or multi-scale convolution. Those families and ideas are already represented in the literature. A defensible contribution, if supported by results, is the controlled comparison of recurrent, attention, selective state-space and gated hybrid sequence encoders under one fixed, annotation-centred, four-class task with a strictly subject-disjoint split, explicit context controls, seed and patient uncertainty, and a separately validated external transfer experiment. Even that is a methodological contribution, not a new clinical model, unless a distinct architectural mechanism is formulated and experimentally isolated.
