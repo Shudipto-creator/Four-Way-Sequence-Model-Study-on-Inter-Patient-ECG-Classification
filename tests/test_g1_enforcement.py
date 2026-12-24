@@ -83,5 +83,5 @@ def test_g1_validator_rejects_missing_q_exclusion_policy(tmp_path, monkeypatch):
     changed = dict(config)
     changed["data"] = {"mitbih": dict(config["data"]["mitbih"])}
     changed["data"]["mitbih"]["excluded_from_primary_task"] = []
-    with pytest.raises(RuntimeError, match="excluded class policy"):
+    with pytest.raises(RuntimeError, match="excluded_from_primary_task"):
         experiment.validate_g1_data_approval(config_path, changed, index_path)
