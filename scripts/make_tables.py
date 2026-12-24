@@ -10,7 +10,9 @@ import pandas as pd
 
 from ecgstudy.data.splits import load_validation_records, resolve_mitbih_splits
 from ecgstudy.models.factory import build_model, count_parameters
-from ecgstudy.utils import get_hardware_info, load_yaml
+from ecgstudy.utils import (
+    get_hardware_info, load_yaml, validate_artifact_revision,
+)
 
 
 def write_table(frame: pd.DataFrame, output: Path, name: str) -> None:
@@ -23,7 +25,9 @@ def write_table(frame: pd.DataFrame, output: Path, name: str) -> None:
 
 
 def read_csv(path: Path) -> pd.DataFrame:
-    return pd.read_csv(path) if path.is_file() else pd.DataFrame()
+    frame = pd.read_csv(path) if path.is_file() else pd.DataFrame()
+    validate_artifact_revision(frame, f"table input {path.name}")
+    return frame
 
 
 def table_datasets(config: dict, results: Path) -> pd.DataFrame:
@@ -304,7 +308,7 @@ def main():
 
     hypothesis_path = root / "statistics" / "hypothesis_verdicts.csv"
     if hypothesis_path.is_file():
-        hypothesis_rows = pd.read_csv(hypothesis_path)
+        hypothesis_rows = read_csv(hypothesis_path)
     else:
         hypothesis_rows = pd.DataFrame([
             ("H1", "Context gain", "not_evaluated", "Requires matched window results and patient cluster intervals."),

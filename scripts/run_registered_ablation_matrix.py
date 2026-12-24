@@ -2,24 +2,17 @@
 from __future__ import annotations
 
 import argparse
-import csv
 import json
 from pathlib import Path
 
 import yaml
 
 from ecgstudy.experiment import run_mitbih_condition
-from ecgstudy.utils import load_yaml
+from ecgstudy.resume import config_fingerprint, validate_completed_run
+from ecgstudy.utils import get_git_commit, load_config_with_overrides, load_yaml
 
 
 MODELS = ("bilstm", "transformer", "mamba", "hybrid")
-
-
-def read_completed(path: Path) -> set[str]:
-    if not path.is_file():
-        return set()
-    with path.open("r", encoding="utf-8", newline="") as handle:
-        return {row.get("run_id", "") for row in csv.DictReader(handle)}
 
 
 def main():
@@ -37,7 +30,7 @@ def main():
     results_root = Path(config["paths"]["results"])
     ledger = results_root / "runs.csv"
     override_root = results_root / "experiment_overrides"
-    completed = read_completed(ledger)
+    completed = []
 
     experiments = []
     # P1: remove class weighting and isolate the center readout in tiers A and B.
@@ -83,8 +76,16 @@ def main():
             run_id = (
                 f"mitbih_{model}_{args.window:g}s_seed{seed}_{protocol}_{tag}"
             )
-            if run_id in completed:
-                print(f"Skipping completed ablation {run_id}")
+            effective_config = load_config_with_overrides(args.config, override_path)
+            is_complete = validate_completed_run(
+                results_root,
+                run_id,
+                get_git_commit(),
+                config_fingerprint(effective_config),
+                checkpoint_root=effective_config["paths"]["checkpoints"],
+            )
+            if is_complete:
+                print(f"Skipping verified completed ablation {run_id}")
                 continue
             result = run_mitbih_condition(
                 args.config,
@@ -95,7 +96,6 @@ def main():
                 override_path=override_path,
                 experiment_tag=tag,
             )
-            completed.add(run_id)
             new_runs.append({"run_id": run_id, "model": model, "tag": tag, "seed": seed})
             print(json.dumps({
                 "completed_ablation": run_id,

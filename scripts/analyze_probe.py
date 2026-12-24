@@ -12,7 +12,9 @@ from ecgstudy.stats import (
     bootstrap_seed_averaged_accuracy_multiway,
     cluster_bootstrap_seed_averaged_paired_accuracy_multiway,
 )
-from ecgstudy.utils import get_git_commit, utc_timestamp
+from ecgstudy.utils import (
+    get_git_commit, utc_timestamp, validate_artifact_revision,
+)
 
 
 def model_family(name: str) -> str:
@@ -59,7 +61,7 @@ def main():
     ledger = pd.read_csv(ledger_path)
     required = {
         "run_id", "model", "variant", "protocol", "d_beats", "seed",
-        "predictions_file", "config_sha256",
+        "predictions_file", "config_sha256", "git_commit",
     }
     missing = required - set(ledger.columns)
     if missing:
@@ -69,6 +71,12 @@ def main():
         return
 
     ledger = ledger.copy()
+    validate_artifact_revision(ledger, "recall probe ledger")
+    config_hashes = set(ledger["config_sha256"].dropna().astype(str))
+    if len(config_hashes) != 1:
+        raise RuntimeError(
+            f"Recall probe results mix configuration hashes: {sorted(config_hashes)}."
+        )
     ledger["model_family"] = ledger["model"].map(model_family)
     cache = {}
     for _, row in ledger.iterrows():
@@ -121,7 +129,7 @@ def main():
                     anchor, output_a,
                     f"{protocol}, distance={distance}, {family_a}/{variant_a}, seed={run_seed}",
                 )
-                verify_same_sequences(
+                verify_probe_sequence_alignment(
                     anchor, output_b,
                     f"{protocol}, distance={distance}, {family_b}/{variant_b}, seed={run_seed}",
                 )
@@ -176,7 +184,7 @@ def main():
             current = cache[
                 (str(protocol), int(distance), run_seed, str(model_family_name), str(variant))
             ]
-            verify_same_sequences(
+            verify_probe_sequence_alignment(
                 anchor_prediction, current,
                 f"{protocol}, distance={distance}, {model_family_name}/{variant}, seed={run_seed}",
             )

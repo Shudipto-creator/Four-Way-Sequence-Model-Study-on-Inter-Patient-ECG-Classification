@@ -16,7 +16,7 @@ from ecgstudy.stats import (
     fit_loglog_slope,
     verify_prediction_alignment,
 )
-from ecgstudy.utils import get_git_commit, utc_timestamp
+from ecgstudy.utils import get_git_commit, utc_timestamp, validate_artifact_revision
 
 
 def load_prediction(path: Path):
@@ -60,6 +60,13 @@ def main():
     mitbih = runs.loc[
         (runs["dataset"] == "MIT-BIH") & (runs["variant"] == "full")
     ].copy()
+    validate_artifact_revision(mitbih, "full MIT-BIH run ledger")
+    if not mitbih.empty:
+        config_hashes = set(mitbih["config_sha256"].dropna().astype(str))
+        if len(config_hashes) != 1:
+            raise RuntimeError(
+                f"Full MIT-BIH results mix configuration hashes: {sorted(config_hashes)}."
+            )
     if mitbih.empty:
         print("No full MIT-BIH runs found. Statistical comparisons were not generated.")
         return

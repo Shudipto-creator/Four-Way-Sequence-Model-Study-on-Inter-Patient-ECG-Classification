@@ -12,7 +12,7 @@ import torch
 
 from ecgstudy.data.datasets import MITBIHWindowDataset
 from ecgstudy.models.factory import build_model
-from ecgstudy.utils import load_yaml
+from ecgstudy.utils import load_yaml, validate_artifact_revision
 
 
 LABELS = ("N", "S", "V", "F")
@@ -55,6 +55,7 @@ def load_selected_runs(results_root: Path, config: dict) -> dict[str, pd.Series]
     if not ledger.is_file():
         return {}
     runs = pd.read_csv(ledger)
+    validate_artifact_revision(runs, "interpretability run ledger")
     required = {
         "run_id", "dataset", "variant", "model", "window_s",
         "val_macro_f1", "seed",

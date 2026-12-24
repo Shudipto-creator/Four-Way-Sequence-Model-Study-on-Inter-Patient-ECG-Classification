@@ -7,11 +7,13 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from ecgstudy.utils import get_git_commit, utc_timestamp
+from ecgstudy.utils import get_git_commit, utc_timestamp, validate_artifact_revision
 
 
 def read_csv(path: Path) -> pd.DataFrame:
-    return pd.read_csv(path) if path.is_file() else pd.DataFrame()
+    frame = pd.read_csv(path) if path.is_file() else pd.DataFrame()
+    validate_artifact_revision(frame, f"statistical artifact {path.name}")
+    return frame
 
 
 def family(value: str) -> str:

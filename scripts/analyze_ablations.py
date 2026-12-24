@@ -11,7 +11,7 @@ from ecgstudy.stats import (
     cluster_bootstrap_paired_macro_f1,
     verify_prediction_alignment,
 )
-from ecgstudy.utils import get_git_commit, utc_timestamp
+from ecgstudy.utils import get_git_commit, utc_timestamp, validate_artifact_revision
 
 
 ABLATIONS = [
@@ -55,6 +55,7 @@ def main():
     if missing:
         raise ValueError(f"runs.csv is missing required columns: {sorted(missing)}")
     runs = runs.loc[runs["dataset"] == "MIT-BIH"]
+    validate_artifact_revision(runs, "MIT-BIH ablation run ledger")
     output_rows = []
 
     for (protocol, window, seed), group in runs.groupby(

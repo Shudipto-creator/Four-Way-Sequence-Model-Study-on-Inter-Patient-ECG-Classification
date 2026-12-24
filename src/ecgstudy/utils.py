@@ -230,3 +230,41 @@ def load_config_with_overrides(
         return merged
 
     return merge(base, override)
+
+
+
+def validate_artifact_revision(
+    frame,
+    artifact_name: str,
+    expected_commit: str | None = None,
+    expected_config_sha256: str | None = None,
+):
+    """Reject evidence from a different source revision or configuration."""
+    if frame is None or frame.empty:
+        return frame
+    commit = expected_commit or get_git_commit()
+    if not commit or commit == "unknown":
+        raise RuntimeError(
+            f"Cannot validate {artifact_name} without an exact source revision."
+        )
+    if "git_commit" not in frame.columns:
+        raise RuntimeError(
+            f"{artifact_name} lacks git_commit provenance. Refusing to analyze it."
+        )
+    revisions = set(frame["git_commit"].dropna().astype(str))
+    if revisions != {commit}:
+        raise RuntimeError(
+            f"{artifact_name} mixes or uses a stale source revision: {sorted(revisions)}. "
+            "Use a separate results directory for each research code revision."
+        )
+    if expected_config_sha256 is not None:
+        if "config_sha256" not in frame.columns:
+            raise RuntimeError(
+                f"{artifact_name} lacks config_sha256 provenance. Refusing to analyze it."
+            )
+        hashes = set(frame["config_sha256"].dropna().astype(str))
+        if hashes != {expected_config_sha256}:
+            raise RuntimeError(
+                f"{artifact_name} contains an unexpected configuration hash: {sorted(hashes)}."
+            )
+    return frame
