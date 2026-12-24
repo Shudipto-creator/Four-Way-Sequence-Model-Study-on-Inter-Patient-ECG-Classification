@@ -1,4 +1,5 @@
 import numpy as np
+import pytest
 import torch
 from torch import nn
 from torch.utils.data import DataLoader, Dataset
@@ -39,3 +40,58 @@ def test_evaluate_classifier_uses_filtered_four_class_task_space():
     assert metrics["macro_f1_4"] == 1.0
     np.testing.assert_array_equal(predictions["y_true"], np.arange(4))
     np.testing.assert_array_equal(predictions["y_pred"], np.arange(4))
+
+
+class MissingSampleMetadataDataset(FourClassLogitDataset):
+    def __getitem__(self, index):
+        logits, target, metadata = super().__getitem__(index)
+        metadata.pop("sample")
+        return logits, target, metadata
+
+
+class DuplicateBeatIdentityDataset(FourClassLogitDataset):
+    def __getitem__(self, index):
+        logits, target, metadata = super().__getitem__(index)
+        metadata["sample"] = 100
+        return logits, target, metadata
+
+
+class ConflictingSubjectIdentityDataset(FourClassLogitDataset):
+    def __getitem__(self, index):
+        logits, target, metadata = super().__getitem__(index)
+        metadata["subject_group"] = f"patient_{index}"
+        return logits, target, metadata
+
+
+def test_mitbih_evaluation_requires_complete_beat_identity():
+    loader = DataLoader(MissingSampleMetadataDataset(), batch_size=2, shuffle=False)
+    with pytest.raises(ValueError, match="sample"):
+        evaluate_classifier(
+            IdentityClassifier(), loader, device="cpu", require_beat_identity=True
+        )
+
+
+def test_mitbih_evaluation_rejects_duplicate_beat_identity():
+    loader = DataLoader(DuplicateBeatIdentityDataset(), batch_size=2, shuffle=False)
+    with pytest.raises(ValueError, match="duplicate record and sample"):
+        evaluate_classifier(
+            IdentityClassifier(), loader, device="cpu", require_beat_identity=True
+        )
+
+
+def test_mitbih_evaluation_rejects_conflicting_subject_identity():
+    loader = DataLoader(ConflictingSubjectIdentityDataset(), batch_size=2, shuffle=False)
+    with pytest.raises(ValueError, match="multiple patient"):
+        evaluate_classifier(
+            IdentityClassifier(), loader, device="cpu", require_beat_identity=True
+        )
+
+
+def test_mitbih_evaluation_exports_complete_identity_arrays():
+    loader = DataLoader(FourClassLogitDataset(), batch_size=2, shuffle=False)
+    _, predictions = evaluate_classifier(
+        IdentityClassifier(), loader, device="cpu", require_beat_identity=True
+    )
+    np.testing.assert_array_equal(predictions["records"], np.asarray([100] * 4))
+    np.testing.assert_array_equal(predictions["samples"], np.asarray([0, 100, 200, 300]))
+    np.testing.assert_array_equal(predictions["subject_groups"], np.asarray(["patient_100"] * 4))

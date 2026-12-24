@@ -99,7 +99,7 @@ def main():
         batch_size=int(config["training"]["micro_batch_size"]),
         shuffle=False,
     )
-    metrics, predictions = evaluate_classifier(model, loader)
+    metrics, predictions = evaluate_classifier(model, loader, require_beat_identity=True)
     reproduced_path = results / "preds" / f"{run_id}_reproduced.npz"
     save_predictions(reproduced_path, predictions)
 

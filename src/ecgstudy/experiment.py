@@ -387,7 +387,7 @@ def run_mitbih_condition(
         include_classes=primary_classes,
     )
     test_loader = DataLoader(test_ds, batch_size=batch_size, shuffle=False)
-    metrics, outputs = evaluate_classifier(model, test_loader, trainer.device)
+    metrics, outputs = evaluate_classifier(\n        model, test_loader, trainer.device, require_beat_identity=True\n    )
     save_predictions(Path(results_dir) / "preds" / f"{run_id}.npz", outputs)
     patch = int(model_cfg.get("patch_size", 8))
     length_samples = int(round(window_seconds * data_cfg["sampling_rate"]))
