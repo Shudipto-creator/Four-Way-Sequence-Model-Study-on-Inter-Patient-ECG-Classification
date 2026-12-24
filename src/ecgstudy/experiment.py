@@ -120,8 +120,8 @@ def validate_training_gate_approvals(
     purpose: str = "experiment",
 ) -> dict:
     """Validate current G2, G3 and G4 approvals before registered model training."""
-    if purpose not in {"experiment", "learning_rate_selection"}:
-        raise ValueError("purpose must be experiment or learning_rate_selection")
+    if purpose not in {"experiment", "learning_rate_selection", "probe"}:
+        raise ValueError("purpose must be experiment, learning_rate_selection, or probe")
 
     results_root = Path(config["paths"]["results"])
     gate_paths = {
@@ -211,6 +211,8 @@ def validate_training_gate_approvals(
         )
         if not np.isclose(float(window_seconds), registered_window):
             raise RuntimeError("Learning rate selection must use its registered validation window.")
+        return reports
+    if purpose == "probe":
         return reports
 
     requested_window = float(window_seconds)

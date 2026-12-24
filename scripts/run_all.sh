@@ -164,9 +164,13 @@ if [[ "$TIER" != "C" ]]; then
     for MODEL in bilstm transformer mamba hybrid; do
       for SEED in "${SEEDS[@]}"; do
         RUN_ID="ptbxl_${MODEL}_${RATE}hz_seed${SEED}"
-        if [[ -f "$RESULTS_ROOT/runs.csv" ]] && grep -Fq "$RUN_ID," "$RESULTS_ROOT/runs.csv"; then
-          echo "Skipping completed run $RUN_ID"
+        RESUME_STATUS="$(python scripts/check_run_resume.py --config "$CONFIG" --results "$RESULTS_ROOT" --run-id "$RUN_ID" --dataset "PTB-XL")"
+        if [[ "$RESUME_STATUS" == "complete" ]]; then
+          echo "Skipping verified completed PTB XL run $RUN_ID"
           continue
+        elif [[ "$RESUME_STATUS" != "new" ]]; then
+          echo "Unexpected PTB XL resume status for $RUN_ID: $RESUME_STATUS"
+          exit 2
         fi
         python scripts/run_ptbxl.py --config "$CONFIG" --model "$MODEL" --sampling-rate "$RATE" --seed "$SEED"
       done

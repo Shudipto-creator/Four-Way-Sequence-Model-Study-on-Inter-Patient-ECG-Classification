@@ -201,3 +201,119 @@ def validate_completed_run(
         )
 
     return True
+
+
+
+def validate_completed_ptbxl_run(
+    results_root: str | Path,
+    run_id: str,
+    expected_git_commit: str,
+    expected_config_sha256: str,
+) -> bool:
+    """Fail closed when a PTB XL result cannot be proven complete and current."""
+    if not run_id.strip():
+        raise ValueError("run_id must not be empty")
+    if not expected_git_commit or expected_git_commit == "unknown":
+        raise RuntimeError("Cannot validate a PTB XL resume without an exact source commit.")
+    if not expected_config_sha256:
+        raise RuntimeError("Cannot validate a PTB XL resume without an exact configuration hash.")
+
+    root = Path(results_root)
+    ledger_path = root / "runs.csv"
+    if not ledger_path.is_file():
+        return False
+    ledger = pd.read_csv(ledger_path)
+    missing = (_LEDGER_FIELDS | {"dataset"}) - set(ledger.columns)
+    if missing:
+        raise RuntimeError(f"Run ledger lacks PTB XL provenance fields: {sorted(missing)}")
+    selected = ledger.loc[
+        (ledger["run_id"].astype(str) == run_id)
+        & (ledger["dataset"].astype(str) == "PTB-XL")
+    ]
+    if selected.empty:
+        return False
+    if len(selected) != 1:
+        raise RuntimeError(
+            f"Expected one PTB XL ledger row for {run_id}, found {len(selected)}."
+        )
+    row = selected.iloc[0]
+    if str(row["git_commit"]) != expected_git_commit:
+        raise RuntimeError(f"Refusing to skip stale PTB XL run {run_id}: source commit mismatch.")
+    if str(row["config_sha256"]) != expected_config_sha256:
+        raise RuntimeError(f"Refusing to skip stale PTB XL run {run_id}: configuration hash mismatch.")
+    if str(row["protocol"]) != "ptbxl_strat_fold":
+        raise RuntimeError(f"PTB XL protocol mismatch for {run_id}.")
+
+    metadata_path = root / "metadata" / f"{run_id}.json"
+    if not metadata_path.is_file() or metadata_path.stat().st_size == 0:
+        raise RuntimeError(f"PTB XL ledger row has no metadata file: {metadata_path}")
+    try:
+        metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise RuntimeError(f"Invalid PTB XL metadata for {run_id}: {exc}") from exc
+    for key, expected in (
+        ("run_id", run_id),
+        ("git_commit", expected_git_commit),
+        ("config_sha256", expected_config_sha256),
+        ("dataset", "PTB-XL"),
+        ("protocol", "ptbxl_strat_fold"),
+    ):
+        if metadata.get(key) != expected:
+            raise RuntimeError(f"PTB XL metadata {key} mismatch for {run_id}.")
+
+    checkpoint_path = Path(str(metadata.get("checkpoint", "")))
+    history_path = Path(str(metadata.get("history", "")))
+    prediction_path = Path(str(metadata.get("predictions", "")))
+    for path, label in (
+        (checkpoint_path, "checkpoint"),
+        (history_path, "history"),
+        (prediction_path, "predictions"),
+    ):
+        if not path.is_file() or path.stat().st_size == 0:
+            raise RuntimeError(f"PTB XL run {run_id} has no usable {label} artifact: {path}")
+    try:
+        history = pd.read_csv(history_path)
+    except Exception as exc:
+        raise RuntimeError(f"Cannot read PTB XL history for {run_id}: {exc}") from exc
+    if history.empty:
+        raise RuntimeError(f"PTB XL history is empty for {run_id}.")
+
+    expected_ecg_ids = metadata.get("test_ecg_ids")
+    if not isinstance(expected_ecg_ids, list) or not expected_ecg_ids:
+        raise RuntimeError(f"PTB XL metadata lacks test ECG IDs for {run_id}.")
+    try:
+        with np.load(prediction_path, allow_pickle=False) as archive:
+            required = {"y_true", "probabilities", "thresholds", "ecg_ids"}
+            missing_arrays = required - set(archive.files)
+            if missing_arrays:
+                raise RuntimeError(
+                    f"PTB XL prediction archive lacks arrays: {sorted(missing_arrays)}"
+                )
+            y_true = np.asarray(archive["y_true"])
+            probabilities = np.asarray(archive["probabilities"])
+            thresholds = np.asarray(archive["thresholds"])
+            ecg_ids = np.asarray(archive["ecg_ids"])
+    except (OSError, ValueError) as exc:
+        if isinstance(exc, RuntimeError):
+            raise
+        raise RuntimeError(f"Cannot read PTB XL predictions for {run_id}: {exc}") from exc
+
+    if y_true.ndim != 2 or y_true.shape[0] == 0 or y_true.shape[1] != 5:
+        raise RuntimeError(f"PTB XL targets have invalid shape for {run_id}.")
+    if not np.isfinite(y_true).all() or np.any((y_true < 0) | (y_true > 1)):
+        raise RuntimeError(f"PTB XL targets contain invalid values for {run_id}.")
+    if probabilities.shape != y_true.shape or not np.isfinite(probabilities).all():
+        raise RuntimeError(f"PTB XL probabilities have invalid shape or values for {run_id}.")
+    if np.any((probabilities < 0) | (probabilities > 1)):
+        raise RuntimeError(f"PTB XL probabilities are outside [0, 1] for {run_id}.")
+    if thresholds.shape != (5,) or not np.isfinite(thresholds).all():
+        raise RuntimeError(f"PTB XL thresholds have invalid shape or values for {run_id}.")
+    if np.any((thresholds < 0) | (thresholds > 1)):
+        raise RuntimeError(f"PTB XL thresholds are outside [0, 1] for {run_id}.")
+    if ecg_ids.ndim != 1 or ecg_ids.shape[0] != y_true.shape[0]:
+        raise RuntimeError(f"PTB XL ECG IDs do not align with targets for {run_id}.")
+    if len(set(ecg_ids.astype(str).tolist())) != len(ecg_ids):
+        raise RuntimeError(f"PTB XL prediction archive has duplicate ECG IDs for {run_id}.")
+    if ecg_ids.astype(str).tolist() != [str(value) for value in expected_ecg_ids]:
+        raise RuntimeError(f"PTB XL prediction ECG IDs differ from metadata for {run_id}.")
+    return True
