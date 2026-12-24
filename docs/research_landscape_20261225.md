@@ -1,0 +1,96 @@
+# Research landscape and design audit
+
+**Audit date:** 25 December 2026  
+**Repository:** Four-Way Sequence Model Study on Inter-Patient ECG Classification  
+**Status:** prospective review. No final training results are assumed.
+
+## Executive assessment
+
+The strongest defensible paper is not a claim that Mamba is new for ECG or that longer windows improve arrhythmia classification. Those broad ideas already exist. The project can instead become a carefully controlled study of how sequence-model family and waveform context interact in annotation-centred, single-lead beat classification under strict patient separation, including the stability of minority-class performance and transfer to an independent database.
+
+The research question should be stated as:
+
+> Under a fixed annotation-centred single-lead ECG beat-classification protocol with no patient overlap, how do recurrent, self-attention, selective state-space and hybrid sequence encoders differ as waveform context increases, when parameter count, training budget, optimization search, preprocessing and evaluation are controlled, and do those differences persist under independent database shift?
+
+This is a question, not a novelty claim. The data and experiments must determine the answer.
+
+## Literature search scope
+
+The audit searched publisher and bibliographic records for inter-patient MIT-BIH beat classification, temporal context, CNN and recurrent baselines, Mamba/state-space ECG models, corrected subject splits, external validation, and clinical AI reporting guidance. Sources were prioritized as primary journal or publisher records, PubMed and PhysioNet documentation. A subset of articles was inspected in full; several paywalled or abstract-only records were screened at abstract level. This is a focused literature audit, not a claim to have read every journal article in the field.
+
+The expanded bibliography and critical notes are in `docs/literature_notes.md`. Key direct comparisons include Xia et al. (2023), Zhou et al. (2024), Scarpiniti (2024), Qin et al. (2026), Park et al. (2026), Sanil Kumar et al. (2026), and Heo et al. (2026).
+
+## What the literature rules out
+
+1. **Temporal context plus Transformer is not novel by itself.** Xia et al. use sequences of consecutive beats, local CNN or denoising encoders and Transformer attention over neighboring beats.
+2. **CNN plus rhythm features is established.** Zhou et al. integrate multiscale convolution and RR interval features. A simple CNN baseline and a timing or RR control are not optional.
+3. **CNN plus BiLSTM is established.** Qin et al. (2026) report patient-wise internal and INCART external evaluation. The current comparison cannot claim the first recurrent or hybrid temporal ECG classifier.
+4. **Mamba ECG classification is no longer unexplored.** Heo et al. (2026) combine Mamba with self-supervised patient conditioning and rhythm features. The present study must be explicit that it tests a non-personalized encoder comparison, not patient adaptation.
+5. **Correcting the 201/202 patient crossing is now in recent literature.** Park et al. (2026) directly study the effect of this subject overlap, external INCART shift and five-seed evaluation. This work must be a central comparator.
+6. **Rare-class and cross-dataset failure are central, not secondary.** The 2026 patient-grouped Frontiers study reports weak S and F precision and low external INCART macro F1. Report class precision, recall, calibration and patient support, not only overall accuracy.
+7. **Beat-wise and patient-wise results cannot be mixed.** The HAT-ECG report explicitly distinguishes these settings. Never put beat-wise performance next to patient-wise performance as if they were comparable.
+
+## Current repository strengths
+
+- A strict subject split explicitly moves record 202 into development with record 201.
+- Train, validation and test are disjoint at subject-group level.
+- Raw source files are hashed and processed records have a manifest.
+- The same waveform patch stem and readout are shared across sequence architectures.
+- Five seeds are registered.
+- The project has unit tests, gates, result ledgers, saved predictions and checkpoint re-evaluation support.
+- The synthetic probe separates KEY and filler donors and has a dyadic patient bootstrap.
+- The report already avoids claiming that zero-phase preprocessing and bidirectional models are real-time.
+
+## Critical threats to validity still requiring resolution
+
+### 1. Missing conventional morphology baseline
+
+The main comparison omits a strong 1D CNN or dilated ResNet baseline even though CNN methods are prominent in the literature and a recent 2026 study uses a dilated multiscale ResNet plus BiLSTM. The current four-model parameter-match check must be extended to include a matched CNN family. Include parameter count, multiply-accumulate operations or FLOPs, latency, memory and tuning budget. Parameter count alone does not equalize compute.
+
+### 2. No explicit rhythm-only control
+
+Longer waveform windows expose morphology, baseline, neighboring QRS complexes and rhythm. The current duration experiment cannot attribute a gain specifically to temporal sequence modeling. Add an RR-only baseline using documented beat timing features, plus a morphology-only or centre-region control. Any RR control derived from reference annotations must be labelled annotation-assisted and non-deployable; a deployable version must use a fixed, independently evaluated QRS detector.
+
+### 3. Q-class policy is unresolved
+
+The current index contains Q beats, but after excluding paced records the observed Q support is only four in train, four in validation and seven in test in the previously reviewed preprocessing output. Several established four-class protocols omit Q because it is too rare after paced-record exclusions. The current implementation trains a five-logit head with only four Q training examples, while its primary metric averages N, S, V and F. This mismatch requires a deliberate decision before final training: either use a four-class primary task and exclude Q from all model selection and scoring, or retain a genuinely five-class task only if independent patient support is sufficient. Do not present a four-class macro score as a complete five-class AAMI evaluation. Record the exact excluded Q counts and metric denominator.
+
+### 4. Hyperparameter selection and early stopping share validation data
+
+The current learning-rate selection chooses among three values using the fixed validation cohort, then each final run uses that same cohort for early stopping and checkpoint selection. The test set remains untouched, but model selection is repeatedly exposed to the same small validation set. Prefer development-only grouped inner cross-validation for hyperparameter selection, followed by one locked validation cohort for checkpoint selection, or reduce tuning and explicitly disclose this limitation. All model families must receive equivalent search budgets.
+
+### 5. Patient and seed uncertainty
+
+The original patient-cluster bootstrap averages fixed seeds and therefore conditions on those seeds. A crossed patient-and-seed bootstrap has now been added as a sensitivity analysis. Report both intervals, the five individual seed results, the number of independent patients supporting each class, and bootstrap draws in which a class is absent. Five seeds are still a small sample of training randomness.
+
+### 6. Multiplicity and decision rules
+
+Do not interpret an interval containing zero as proof of equivalence. H5(a) has been amended to use a 0.05 absolute accuracy non-inferiority margin for the synthetic probe. The family of pairwise model comparisons and context contrasts still needs an explicit multiplicity plan before final results are inspected. Report exploratory contrasts as exploratory.
+
+### 7. Independent validation
+
+INCART is a useful external ECG beat dataset, but lead selection, sample rate, annotation mapping, filtering and label support differ. A valid external protocol needs a mapping table, no target-dataset model tuning, patient-level support, and no fitting thresholds on the external test set. Do not use PTB-XL diagnostic labels as a substitute for beat annotations. Where the class mapping is not defensible, report the mismatch rather than forcing a five-class mapping.
+
+### 8. Inference target and clinical scope
+
+The current model receives windows centred on reference beat annotations. It classifies an already-localized beat; it does not detect QRS events or operate on a continuous stream. Whole-record zero-phase filtering, per-record normalization and bidirectional models also make the experiment offline. Claims must remain limited to offline annotation-assisted beat classification unless the full causal signal-to-decision pipeline is evaluated.
+
+### 9. Efficiency claims
+
+Three-point log-log slopes over finite synthetic lengths are descriptive empirical fits, not proof of asymptotic complexity. Report measured hardware, implementation, precision, batch size, warmup, latency distribution, memory, failures and actual sequence lengths. Keep reference Mamba scan timings separate from official fused-kernel timings.
+
+## Required order of work before final training
+
+1. Lock the primary Q-class policy and update every loader, metric, configuration, notebook, report and test consistently.
+2. Add a parameter and compute matched 1D CNN baseline. Add a carefully labelled rhythm-only control.
+3. Audit all window comparisons for identical target beat IDs and quantify edge padding and context availability.
+4. Replace or supplement the single validation-set learning-rate search with development-only grouped selection.
+5. Finalize the multiplicity and non-inferiority plan before looking at test metrics.
+6. Implement and test independent INCART evaluation with a frozen mapping and no external-set tuning.
+7. Add patient-class support, calibration and failure analysis.
+8. Regenerate the Colab notebook from the exact locked source revision and verify its full test suite and run manifest.
+9. Re-run all engineering gates on the final revision. Only then approve expensive training.
+
+## Acceptance rule
+
+This repository is not called publication-ready because it has many models, tests or commits. It becomes ready for final training only when the above design decisions are explicit, implementations are covered by tests, the complete CI workflow passes, the notebook and source hashes match, and the test cohort remains untouched by all selection decisions. Publication acceptance cannot be guaranteed by engineering work alone.

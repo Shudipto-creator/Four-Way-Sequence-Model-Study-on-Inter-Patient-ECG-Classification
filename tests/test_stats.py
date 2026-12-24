@@ -83,3 +83,42 @@ def test_seed_averaged_paired_accuracy_bootstrap_uses_identical_subjects():
     assert result["difference"] == pytest.approx(0.5)
     assert result["n_groups"] == 4
     assert result["n_seeds"] == 2
+
+from ecgstudy.stats import cluster_seed_bootstrap_paired_macro_f1
+
+
+def test_crossed_patient_seed_bootstrap_is_paired_and_reports_support():
+    y = np.tile(np.asarray([0, 1, 2, 3]), 4)
+    groups = np.repeat(np.asarray(["a", "b", "c", "d"]), 4)
+    pred_a = {0: y.copy(), 1: y.copy(), 2: y.copy()}
+    pred_b = {0: y.copy(), 1: y.copy(), 2: y.copy()}
+    result = cluster_seed_bootstrap_paired_macro_f1(
+        y, pred_a, pred_b, groups, n_resamples=250, seed=13
+    )
+    assert result["difference"] == pytest.approx(0.0)
+    assert result["ci_low"] == pytest.approx(0.0)
+    assert result["ci_high"] == pytest.approx(0.0)
+    assert result["n_groups"] == 4
+    assert result["n_seeds"] == 3
+    assert result["class_subject_support"] == {"0": 4, "1": 4, "2": 4, "3": 4}
+    assert all(value == 0.0 for value in result["bootstrap_absent_class_fraction"].values())
+
+
+def test_crossed_bootstrap_exposes_class_absence_in_patient_resamples():
+    y = np.asarray([0, 0, 1, 1, 2, 2, 3])
+    groups = np.asarray(["a", "a", "b", "b", "c", "c", "d"])
+    pred = {0: y.copy(), 1: y.copy()}
+    result = cluster_seed_bootstrap_paired_macro_f1(
+        y, pred, pred, groups, n_resamples=1000, seed=9
+    )
+    assert result["class_subject_support"]["3"] == 1
+    assert result["bootstrap_absent_class_fraction"]["3"] > 0.0
+
+
+def test_crossed_bootstrap_requires_matched_seed_sets():
+    y = np.asarray([0, 1, 2, 3])
+    groups = np.asarray(["a", "b", "c", "d"])
+    with pytest.raises(ValueError, match="same non-empty seed set"):
+        cluster_seed_bootstrap_paired_macro_f1(
+            y, {0: y}, {1: y}, groups, n_resamples=10
+        )

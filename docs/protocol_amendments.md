@@ -32,3 +32,20 @@ No performance value, confidence interval, fitted slope, or figure derived from 
 - **Inference:** confidence intervals use a two-way pigeonhole bootstrap over KEY patient and filler donor patient. Paired model comparisons use the same KEY and filler patient weights for both models and average over matched training seeds.
 - **Effect:** the probe remains synthetic and non-clinical. It now has explicit patient source separation and a bootstrap that accounts for both patient sources. A distance run must stop with a clear error if it cannot allocate enough unique filler annotations.
 - **Evidence:** tests verify distinct KEY and filler patients, no repeated filler annotations, and two-way bootstrap behavior.
+
+
+## Amendment A5, 2026-12-25: inference over both patients and training seeds
+
+**Issue.** The existing seed-averaged patient bootstrap conditions on the finite set of trained seeds. It describes patient-sampling uncertainty for the average of those seeds, but it does not include observed training-seed variability in the interval.
+
+**Decision.** Retain the existing patient-only intervals as conditional estimates, and add a paired crossed bootstrap that resamples patient groups and matched training seeds. The same patient resample and the same resampled seed IDs are used for both models. Report both interval types. Report the number of independent patient groups supporting each class and the fraction of crossed bootstrap replicates in which a class is absent. With five seeds, the crossed interval is a sensitivity analysis, not a replacement for additional independent training runs.
+
+**Effect.** No training result is changed. This analysis is computed only after matched test predictions exist. Test predictions must align by exact record and sample IDs.
+
+## Amendment A6, 2026-12-25: correct interpretation of the hybrid probe comparison
+
+**Issue.** The original H5(a) decision rule treated confidence intervals that include zero as evidence that the hybrid is not worse than the Transformer. A non-significant difference does not establish equivalence or non-inferiority.
+
+**Decision.** Before any final training or test analysis, define the H5(a) non-inferiority margin as 0.05 absolute probe accuracy. The hybrid passes only when the lower bound of the paired confidence interval for hybrid minus Transformer is greater than -0.05 at every registered probe distance. An interval entirely below -0.05 indicates inferiority beyond the margin. All other cases are inconclusive. This margin is a methodological choice for the synthetic probe only and is not a clinical threshold.
+
+**Effect.** The hypothesis evaluation script now uses the margin rule. The original hypothesis file is retained unchanged; this amendment is part of the audit trail.

@@ -12,6 +12,7 @@ from ecgstudy.stats import (
     cluster_bootstrap_paired_macro_f1,
     cluster_bootstrap_seed_averaged_metric,
     cluster_bootstrap_seed_averaged_paired_macro_f1,
+    cluster_seed_bootstrap_paired_macro_f1,
     fit_loglog_slope,
 )
 from ecgstudy.utils import get_git_commit, utc_timestamp
@@ -142,6 +143,43 @@ def main():
                 "seed_ids": ",".join(str(value) for value in matched_seeds),
                 **result, "timestamp": utc_timestamp(), "git_commit": get_git_commit(),
             })
+    crossed_rows = []
+    for (protocol, window), group in mitbih.groupby(["protocol", "window_s"], dropna=False):
+        models = sorted(group["model"].astype(str).unique())
+        for model_a, model_b in itertools.combinations(models, 2):
+            seeds_a = {int(value) for value in group.loc[group["model"] == model_a, "seed"]}
+            seeds_b = {int(value) for value in group.loc[group["model"] == model_b, "seed"]}
+            matched_seeds = sorted(seeds_a & seeds_b)
+            if len(matched_seeds) < 2:
+                continue
+            anchor = cache[(protocol, float(window), matched_seeds[0], model_a)]
+            predictions_a, predictions_b = {}, {}
+            for run_seed in matched_seeds:
+                output_a = cache[(protocol, float(window), run_seed, model_a)]
+                output_b = cache[(protocol, float(window), run_seed, model_b)]
+                verify_aligned(anchor, output_a, f"{protocol}, {window}s, {model_a}, seed {run_seed}")
+                verify_aligned(anchor, output_b, f"{protocol}, {window}s, {model_b}, seed {run_seed}")
+                predictions_a[run_seed] = output_a["y_pred"]
+                predictions_b[run_seed] = output_b["y_pred"]
+            result = cluster_seed_bootstrap_paired_macro_f1(
+                anchor["y_true"], predictions_a, predictions_b, anchor["subject_groups"],
+                labels=(0, 1, 2, 3), n_resamples=args.resamples, confidence=0.95,
+                seed=args.seed + sum(ord(c) for c in model_a + model_b)
+                + int(round(float(window) * 100)) + 700_001,
+            )
+            crossed_rows.append({
+                "protocol": protocol, "window_s": window,
+                "model_a": model_a, "model_b": model_b,
+                "seed_ids": ",".join(str(value) for value in matched_seeds),
+                **result, "timestamp": utc_timestamp(), "git_commit": get_git_commit(),
+            })
+    if crossed_rows:
+        crossed_frame = pd.DataFrame(crossed_rows)
+        crossed_frame.to_csv(output / "paired_crossed_patient_seed_bootstrap.csv", index=False)
+        (output / "paired_crossed_patient_seed_bootstrap.md").write_text(
+            crossed_frame.to_markdown(index=False), encoding="utf-8"
+        )
+
     if seed_averaged_rows:
         averaged = pd.DataFrame(seed_averaged_rows)
         averaged.to_csv(output / "paired_patient_bootstrap_seed_averaged.csv", index=False)

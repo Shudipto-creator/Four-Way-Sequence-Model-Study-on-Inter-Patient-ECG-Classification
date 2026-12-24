@@ -266,21 +266,24 @@ def main():
         if full.empty:
             status, evidence = "not_evaluated", "Full hybrid and Transformer paired probe data are missing."
         else:
-            failures = full.loc[full["ci_high"] < 0]
-            positive = full.loc[full["ci_low"] > 0]
-            includes_zero = full.loc[
-                (full["ci_low"] <= 0) & (full["ci_high"] >= 0)
+            margin = 0.05
+            noninferior = full.loc[full["ci_low"] > -margin]
+            inferior = full.loc[full["ci_high"] < -margin]
+            inconclusive = full.loc[
+                (full["ci_low"] <= -margin) & (full["ci_high"] >= -margin)
             ]
-            if not failures.empty:
-                status = "rejected"
-            elif len(includes_zero) == len(full):
+            if len(noninferior) == len(full):
                 status = "confirmed"
+            elif not inferior.empty:
+                status = "rejected"
             else:
                 status = "partly_confirmed"
             evidence = (
-                f"Intervals include zero at distances: {includes_zero['d_beats'].astype(int).tolist()}. "
-                f"Intervals entirely positive (hybrid better): {positive['d_beats'].astype(int).tolist()}. "
-                f"Intervals entirely negative (hybrid worse): {failures['d_beats'].astype(int).tolist()}."
+                f"Predefined non-inferiority margin: {margin:.2f} absolute accuracy. "
+                f"Intervals clearing the margin: {noninferior['d_beats'].astype(int).tolist()}. "
+                f"Intervals showing inferiority beyond the margin: {inferior['d_beats'].astype(int).tolist()}. "
+                f"Intervals inconclusive: {inconclusive['d_beats'].astype(int).tolist()}. "
+                "Failure to reject a zero difference is not treated as evidence of equivalence."
             )
         rows.append(verdict(
             status, evidence, "H5a",

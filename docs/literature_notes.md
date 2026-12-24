@@ -58,3 +58,59 @@ Only references with a stable bibliographic record or primary dataset documentat
 ## Citation policy
 
 The final bibliography must include only sources whose authors, title, year, venue, and DOI/arXiv identifier have been checked against a primary record. Mark unverified citations as pending and keep them out of the submitted report.
+
+
+## Additional literature audit, 2024 to 2026
+
+### Xia, Xiong, and Wang (2023)
+**Citation:** Yong Xia, Yueqi Xiong, Kuanquan Wang. "A transformer model blended with CNN and denoising autoencoder for inter-patient ECG arrhythmia classification." Biomedical Signal Processing and Control 86, Part C, 105271 (2023). DOI: 10.1016/j.bspc.2023.105271.
+**Relevance:** Directly studies sequences of consecutive heartbeats, with local CNN or denoising autoencoder embeddings and a Transformer that attends to adjacent beats. It rules out novelty claims based merely on adding temporal context or Transformer attention to inter-patient ECG classification.
+**Reported result:** CNN-Transformer variants report 97.66% and 97.93% overall accuracy under the paper's stated inter-patient protocol. These are not directly comparable to this project's strict subject split or macro-F1 endpoint.
+**Verification:** Publisher abstract and bibliographic record.
+
+### Zhou, Sun, and Wang (2024)
+**Citation:** Fei-yan Zhou, Yu-hao Sun, Ya-wen Wang. "Inter-patient ECG arrhythmia heartbeat classification network based on multiscale convolution and FCBA." Biomedical Signal Processing and Control 90, 105789 (2024). DOI: 10.1016/j.bspc.2023.105789.
+**Relevance:** Includes multiscale convolution and RR interval features in an inter-patient MIT-BIH beat classifier. A simple convolutional and timing feature baseline is therefore necessary. Accuracy alone must not be compared across different splits and label policies.
+**Verification:** Publisher abstract and bibliographic record.
+
+### Scarpiniti (2024)
+**Citation:** Michele Scarpiniti. "Arrhythmia Detection by Data Fusion of ECG Scalograms and Phasograms." Sensors 24(24), 8043 (2024). DOI: 10.3390/s24248043.
+**Relevance:** Investigates morphology representations and magnitude/phase fusion using CNNs on MIT-BIH. This supports including conventional CNN morphology baselines and cautions against treating a sequence model comparison as a broad comparison against ECG deep learning.
+**Verification:** Full open article inspected.
+
+### Qin et al. (2026)
+**Citation:** Shuguang Qin, Liming Han, Xin Zhang, Yanling Zhang, Ning Li. "ECG beat classification based on dilated multi-scale ResNet and BiLSTM." Measurement Science and Technology 37(28), 285701 (2026). DOI: 10.1088/1361-6501/ae8615.
+**Relevance:** A recent model combines multiscale residual convolutions and BiLSTM, with patient-wise internal evaluation and external INCART validation. The current project's BiLSTM and CNN baselines must be designed so their conclusions are not framed as the first study of recurrent temporal modeling or CNN/RNN combinations.
+**Qualification:** The abstract reports high overall accuracy; this does not resolve rare-class precision, calibration, or patient-level uncertainty. The complete protocol and metrics must be checked before making direct numerical comparisons.
+**Verification:** Publisher metadata and abstract.
+
+### Park et al. (2026)
+**Citation:** Hyun Mok Park, Woojin Cho, Seok-Oh Bang, Hyun-Seok Choi, Ki-Tae Kwon, Jin-Sung Roh, Sang-Wuk Shin, Jong-Min Lim. "Patient and database shift in lightweight ECG arrhythmia classification: a controlled evaluation of noise, quantization, and embedded inference." Medical Engineering & Physics 147, 105013 (2026). DOI: 10.1088/1873-4030/aeb4bc.
+**Relevance:** Directly addresses the shared 201/202 subject, corrected subject separation, external INCART evaluation, five fixed seeds, noise, quantization, and embedded inference. It reports that including record 201 in development changes DS2 S recall, and finds very weak pooled S-class discrimination despite apparently strong within-record ranking. This is a major direct comparator and must be discussed.
+**Verification:** PubMed record and publisher metadata/abstract, published 28 October 2026.
+
+### Sanil Kumar et al. (2026)
+**Citation:** S. S. Sreyas Sanil Kumar, A. T. Amirthalakshmi T. M., K. N. Kishore N., D. R. Rahul S. G., V. K. Venkatasubramanian. "Patient-Grouped Deep Learning for ECG Beat Classification: Explainability Components and External Evaluation on INCART." Frontiers in Medical Technology 8 (2026). DOI: 10.3389/fmedt.2026.1870743.
+**Relevance:** Uses patient-grouped five-fold MIT-BIH evaluation and external INCART testing with CNN, CNN-LSTM-attention and Conv-Transformer models. It reports low five-class macro-F1 and poor S/F precision, as well as substantial cross-dataset degradation. This reinforces that rare-class precision and external generalization matter more than headline accuracy.
+**Qualification:** The page states that the final formatted version will be published soon. Treat detailed interpretation as based on the currently available article abstract until the final version is checked.
+**Verification:** Full publisher abstract inspected. Accepted 26 November 2026.
+
+### Heo et al. (2026)
+**Citation:** Junyeong Heo, Jaebin Cha, Youngcheol Park, Sung Pil Cho, Minwoo Kim. "Patient-conditioned ECG beat classification via self-supervised embeddings for robust inter-patient arrhythmia detection." Expert Systems with Applications 331, 133149 (2026). DOI: 10.1016/j.eswa.2026.133149.
+**Relevance:** A current Mamba-based ECG paper combines morphology, patient conditioning from unlabeled calibration, and rhythm descriptors, and reports 30 independent runs. The general use of Mamba for ECG is not a defensible novelty claim. Distinguish this project's non-personalized sequence-family comparison from patient-conditioned adaptation.
+**Qualification:** Its 60-second unlabeled patient calibration changes the deployment setting. Do not compare its results directly with a no-calibration population model.
+**Verification:** Publisher metadata and abstract, dated 15 December 2026.
+
+### HAT-ECG (2026)
+**Citation:** "HAT-ECG: Hybrid autoencoder-transformer architecture for ECG arrhythmia classification." Physiological Reports (2026). DOI: 10.14814/phy2.70990.
+**Relevance:** Reports MIT-BIH, INCART and PTB diagnostic dataset experiments and explicitly distinguishes beat-wise benchmark results from patient-wise results. The paper's abstract reports a substantially lower patient-wise result than its beat-wise results. It is another reason not to cite beat-wise accuracy as evidence of unseen-patient generalization.
+**Verification:** PubMed and publisher abstracts. Verify final author list, issue and pages before bibliography submission.
+
+### Park et al. (2026), patient-independent federated baseline
+**Citation:** "Lightweight adaptive split federated learning for patient-independent ECG arrhythmia classification." Scientific Reports (2026). DOI: 10.1038/s41598-026-77757-2.
+**Relevance:** Reports patient-independent evaluation and exposes class concentration, weak fusion-beat detection and class imbalance in MIT-BIH. It is relevant background but its federated learning objective differs from this project's centralized architecture benchmark.
+**Verification:** Publisher search record and abstract. Confirm authors, volume and article number before final submission.
+
+### Reporting guidance
+**Citation:** Collins et al. "TRIPOD+AI statement: updated guidance for reporting clinical prediction models that use regression or machine learning methods." BMJ 385 (2024), e078378. DOI: 10.1136/bmj-2023-078378.
+**Relevance:** Use the checklist for transparent reporting of intended use, participants, data sources, model development, evaluation, missing data, fairness and limitations. This project is a retrospective methods benchmark, not a clinical prediction model validation; apply relevant reporting items without claiming clinical readiness.
