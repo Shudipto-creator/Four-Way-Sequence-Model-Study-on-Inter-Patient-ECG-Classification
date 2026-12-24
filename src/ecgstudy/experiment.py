@@ -31,6 +31,26 @@ def validate_g1_data_approval(
     protocol = str(config.get("protocol", "strict_subject"))
     data_cfg = config["data"]["mitbih"]
     primary_classes = tuple(data_cfg["primary_classes"])
+    base_config = load_yaml(config_path)
+    base_data_cfg = base_config["data"]["mitbih"]
+    protected_data_keys = (
+        "database", "sampling_rate", "lead_name", "exclude_records",
+        "ds1_records", "ds2_records", "shared_subject_record_pairs",
+        "strict_subject_test_exclude_from_ds2", "strict_subject_train_add_from_ds2",
+        "validation_records_file", "window_seconds", "bandpass_hz",
+        "filter_order", "normalization", "primary_classes",
+        "excluded_from_primary_task",
+    )
+    changed_data_fields = [
+        key for key in protected_data_keys
+        if data_cfg.get(key) != base_data_cfg.get(key)
+    ]
+    if changed_data_fields or config.get("protocol", "strict_subject") != base_config.get("protocol", "strict_subject"):
+        raise RuntimeError(
+            "Training overrides may not alter the G1 reviewed data protocol. "
+            f"Changed fields: {changed_data_fields}; protocol changed: "
+            f"{config.get('protocol')} != {base_config.get('protocol')}."
+        )
     results_root = Path(config["paths"]["results"])
     approval_path = results_root / "gates" / "G1_data_approval.json"
     manifest_path = Path(index_path).parent / f"manifest_{protocol}.json"
@@ -47,6 +67,7 @@ def validate_g1_data_approval(
         "base configuration": approval.get("config_sha256") == sha256_file(config_path),
         "protocol": approval.get("protocol") == protocol,
         "primary classes": tuple(approval.get("primary_classes", ())) == primary_classes,
+        "excluded class policy": tuple(data_cfg.get("excluded_from_primary_task", ())) == ("Q",),
         "processed index": approval.get("index_sha256") == sha256_file(index_path),
         "preprocessing manifest": approval.get("manifest_sha256") == sha256_file(manifest_path),
     }
@@ -73,6 +94,16 @@ def run_mitbih_condition(
             "The registered primary MIT-BIH task is four-class N/S/V/F. "
             "Change this only through a dated protocol amendment."
         )
+    val_records = load_validation_records(data_cfg["validation_records_file"])
+    split = resolve_mitbih_splits(protocol, val_records)
+    index_path = Path(config["paths"]["processed_data"]) / f"mitbih_index_{protocol}.csv"
+    signal_dir = Path(config["paths"]["processed_data"]) / "signals"
+    if not index_path.exists():
+        raise FileNotFoundError(
+            f"Missing {index_path}. Run scripts/preprocess.py with protocol {protocol} first."
+        )
+    validate_g1_data_approval(config_path, config, index_path)
+
     parameter_models = {
         name: build_model(name, config, num_classes=len(primary_classes))
         for name in ("bilstm", "transformer", "mamba", "hybrid")
@@ -97,15 +128,6 @@ def run_mitbih_condition(
             "Parameter matching is not enforced for a deliberately changed ablation."
         )
     del parameter_models
-    val_records = load_validation_records(data_cfg["validation_records_file"])
-    split = resolve_mitbih_splits(protocol, val_records)
-    index_path = Path(config["paths"]["processed_data"]) / f"mitbih_index_{protocol}.csv"
-    signal_dir = Path(config["paths"]["processed_data"]) / "signals"
-    if not index_path.exists():
-        raise FileNotFoundError(
-            f"Missing {index_path}. Run scripts/preprocess.py with protocol {protocol} first."
-        )
-    validate_g1_data_approval(config_path, config, index_path)
     set_seed(seed)
     train_ds = MITBIHWindowDataset(
         index_path, signal_dir, "train", window_seconds, data_cfg["sampling_rate"],
