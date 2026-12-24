@@ -60,6 +60,7 @@ def test_g3_requires_three_epoch_minimum():
         validate_g3_request(list(REGISTERED_MODELS), epochs=2, samples=64, num_classes=4)
 
 
-def test_g3_requires_adequate_batch_size():
-    with pytest.raises(ValueError, match="cover every registered primary class"):
-        validate_g3_request(list(REGISTERED_MODELS), epochs=100, samples=3, num_classes=4)
+def test_g3_requires_fixed_64_example_batch():
+    validate_g3_request(list(REGISTERED_MODELS), epochs=100, samples=64, num_classes=4)
+    with pytest.raises(ValueError, match="exactly 64"):
+        validate_g3_request(list(REGISTERED_MODELS), epochs=100, samples=80, num_classes=4)

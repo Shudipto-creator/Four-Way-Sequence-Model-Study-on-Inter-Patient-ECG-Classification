@@ -266,28 +266,24 @@ def main():
         if full.empty:
             status, evidence = "not_evaluated", "Full hybrid and Transformer paired probe data are missing."
         else:
-            margin = 0.05
-            noninferior = full.loc[full["ci_low"] > -margin]
-            inferior = full.loc[full["ci_high"] < -margin]
-            inconclusive = full.loc[
-                (full["ci_low"] <= -margin) & (full["ci_high"] >= -margin)
+            improved = full.loc[full["ci_low"] > 0]
+            worse = full.loc[full["ci_high"] < 0]
+            overlaps_zero = full.loc[
+                (full["ci_low"] <= 0) & (full["ci_high"] >= 0)
             ]
-            if len(noninferior) == len(full):
-                status = "confirmed"
-            elif not inferior.empty:
-                status = "rejected"
-            else:
-                status = "partly_confirmed"
+            status = "exploratory_only"
             evidence = (
-                f"Predefined non-inferiority margin: {margin:.2f} absolute accuracy. "
-                f"Intervals clearing the margin: {noninferior['d_beats'].astype(int).tolist()}. "
-                f"Intervals showing inferiority beyond the margin: {inferior['d_beats'].astype(int).tolist()}. "
-                f"Intervals inconclusive: {inconclusive['d_beats'].astype(int).tolist()}. "
-                "Failure to reject a zero difference is not treated as evidence of equivalence."
+                "The original wording cannot be established by a confidence interval "
+                "that merely includes zero. No non-inferiority margin was justified for "
+                "this synthetic diagnostic task, so H5a is reported descriptively only. "
+                f"Intervals favoring hybrid: {improved['d_beats'].astype(int).tolist()}. "
+                f"Intervals favoring Transformer: {worse['d_beats'].astype(int).tolist()}. "
+                f"Intervals overlapping zero: {overlaps_zero['d_beats'].astype(int).tolist()}. "
+                f"Paired differences: {full[['d_beats','difference','ci_low','ci_high']].to_dict('records')}."
             )
         rows.append(verdict(
             status, evidence, "H5a",
-            "Full hybrid is not significantly worse than Transformer on the probe",
+            "Exploratory paired difference, full hybrid versus Transformer on the probe",
         ))
 
         local = probe.loc[
@@ -299,10 +295,20 @@ def main():
             status, evidence = "not_evaluated", "No long-distance local-only hybrid versus Mamba comparisons."
         else:
             violations = local.loc[local["ci_low"] > 0]
-            status = "rejected" if not violations.empty else "confirmed"
+            all_below_zero = bool((local["ci_high"] < 0).all())
+            if not violations.empty:
+                status = "rejected"
+            elif all_below_zero:
+                status = "confirmed"
+            else:
+                status = "inconclusive"
             evidence = (
                 f"Long distances where local-only significantly beats Mamba: "
-                f"{violations['d_beats'].astype(int).tolist()}."
+                f"{violations['d_beats'].astype(int).tolist()}. "
+                f"Distances where the interval is entirely below zero: "
+                f"{local.loc[local['ci_high'] < 0, 'd_beats'].astype(int).tolist()}. "
+                "Intervals overlapping zero do not establish absence of a local-only advantage. "
+                f"All paired intervals: {local[['d_beats','difference','ci_low','ci_high']].to_dict('records')}."
             )
         rows.append(verdict(
             status, evidence, "H5b",
@@ -332,15 +338,20 @@ def main():
                 selected["family_a"] == "hybrid",
                 selected["ci_high"], -selected["ci_low"],
             )
-            if (selected["hybrid_ci_low"] >= -0.01).all():
+            if selected["hybrid_ci_low"].gt(-0.01).all():
                 status = "confirmed"
-            elif (selected["hybrid_ci_high"] < -0.01).any():
+            elif selected["hybrid_ci_high"].lt(-0.01).any():
                 status = "rejected"
             else:
-                status = "partly_confirmed"
-            evidence = selected[
-                ["difference", "hybrid_ci_low", "hybrid_ci_high", "n_seeds"]
-            ].to_dict("records").__str__()
+                status = "inconclusive"
+            evidence = (
+                "The 0.01 absolute macro-F1 tolerance is the original registered "
+                "analysis margin, not a clinical equivalence threshold. "
+                "Intervals must clear it to establish non-inferiority. "
+                + str(selected[
+                    ["difference", "hybrid_ci_low", "hybrid_ci_high", "n_seeds"]
+                ].to_dict("records"))
+            ).__str__()
     rows.append(verdict(
         status, evidence, "H5c",
         "At 12 seconds, hybrid macro F1 is not worse than Mamba by more than 0.01",

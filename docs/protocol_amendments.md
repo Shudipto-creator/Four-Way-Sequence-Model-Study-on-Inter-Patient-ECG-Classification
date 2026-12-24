@@ -71,3 +71,16 @@ No performance value, confidence interval, fitted slope, or figure derived from 
 **Decision.** These studies are added to the related-work bibliography and research landscape. Diao et al. is treated as a direct multi-beat comparator, but its three-class N/S/V task and T-to-T sequence segmentation are not numerically comparable to this project's four-class N/S/V/F R-peak-centred windows. HAT-ECG's Table 12 is flagged because it places record 201 in training and record 202 in testing; PhysioNet identifies these two recordings as the same subject. The table therefore appears inconsistent with strict subject independence unless an alternative patient mapping is documented.
 
 **Effect.** No result from either article is treated as a directly comparable baseline. The CNN baseline in this project must use multi-scale morphology features, not an intentionally weak plain convolution stack. The related-work section must distinguish claimed patient-wise protocols from verified record-to-subject mappings.
+
+
+## Amendment A9, 2026-12-25: retire the ungrounded H5(a) margin and correct H5(b) inference
+
+**Issue.** Amendment A6 introduced a 0.05 absolute accuracy non-inferiority margin for H5(a), but no scientific or task-specific basis was provided for that margin. The probe is a synthetic diagnostic experiment, not a clinical endpoint. Choosing a margin after the original hypothesis registration would create an unjustified decision threshold.
+
+**Decision.** A6 is retired. H5(a) is now descriptive only. The paired hybrid-versus-Transformer differences and confidence intervals are reported at each registered distance, but no equivalence or non-inferiority verdict is claimed. A confidence interval that includes zero is inconclusive, not evidence of parity.
+
+**Additional correction.** H5(b) previously marked the local-only hybrid as confirmed not to beat Mamba whenever no confidence interval showed a positive difference. That is invalid: failure to demonstrate superiority is not evidence of no superiority. H5(b) is confirmed only when every registered long-distance interval is entirely below zero, rejected if any interval is entirely above zero, and otherwise inconclusive.
+
+**H5(c).** The original 0.01 macro-F1 tolerance is retained as a pre-registered analytical margin. It is not a clinical threshold. The implementation now requires all hybrid-minus-Mamba lower confidence bounds to be strictly greater than -0.01 to support non-inferiority; any interval entirely below -0.01 rejects it; all other outcomes are inconclusive.
+
+**Effect.** These rules affect interpretation only. They do not alter model training, data, checkpoints, predictions, or registered model comparisons. The original docs/hypotheses.md file is preserved unchanged.

@@ -36,8 +36,10 @@ def validate_g3_request(
         )
     if epochs < 3:
         raise ValueError("G3 needs at least three epochs to check consecutive-epoch success.")
-    if samples < num_classes or num_classes < 2:
-        raise ValueError("G3 batch size must cover every registered primary class.")
+    if samples != 64:
+        raise ValueError("The registered G3 engineering gate requires exactly 64 unique samples.")
+    if num_classes != 4:
+        raise ValueError("The registered MIT-BIH G3 gate requires four primary classes.")
 
 
 def balanced_subset(
