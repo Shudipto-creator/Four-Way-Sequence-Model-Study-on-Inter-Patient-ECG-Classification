@@ -145,6 +145,18 @@ def main():
         columns=tuple(name for name in AAMI_CLASSES if name not in primary_classes),
         fill_value=0,
     )
+    patient_support = {
+        split_name: {
+            class_name: int(
+                frame.loc[
+                    (frame["split"] == split_name) & (frame["label"] == class_name),
+                    "subject_group",
+                ].nunique()
+            )
+            for class_name in AAMI_CLASSES
+        }
+        for split_name in ("train", "validation", "test")
+    }
     for required_class in ("S", "V", "F"):
         if int(support.loc["train", required_class]) <= 0:
             raise ValueError(f"Training split has no {required_class} beats.")
@@ -216,6 +228,7 @@ def main():
             "test": len(expected.test_records),
         },
         "beat_support_all_aami_annotations": support.to_dict(),
+        "independent_patient_support_by_class": patient_support,
         "primary_classes": list(primary_classes),
         "primary_task_beat_support": primary_support.to_dict(),
         "excluded_class_support": excluded_support.to_dict(),
@@ -230,7 +243,14 @@ def main():
     print(json.dumps({
         "status": report["status"],
         "record_counts": report["record_counts"],
-        "beat_support": report["beat_support"],
+        "all_aami_beat_support": report["beat_support_all_aami_annotations"],
+        "primary_patient_support": {
+            split_name: {
+                class_name: report["independent_patient_support_by_class"][split_name][class_name]
+                for class_name in primary_classes
+            }
+            for split_name in ("train", "validation", "test")
+        },
         "approval_file": str(output_path),
     }, indent=2))
 
