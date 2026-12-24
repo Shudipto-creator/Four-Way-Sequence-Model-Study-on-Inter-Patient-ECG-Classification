@@ -526,6 +526,23 @@ def verify_prediction_alignment(reference: dict, candidate: dict, context: str =
             values = np.asarray(bundle[field])
             if values.ndim != 1 or values.shape != target.shape:
                 raise ValueError(f"Invalid {bundle_name} {field} shape: {context}")
+    for bundle_name, bundle in (("reference", reference), ("candidate", candidate)):
+        records = np.asarray(bundle["records"])
+        samples = np.asarray(bundle["samples"])
+        subjects = np.asarray(bundle["subject_groups"]).astype(str)
+        if records.dtype.kind not in "iu" or samples.dtype.kind not in "iu":
+            raise ValueError(f"{bundle_name} record and sample IDs must be integers: {context}")
+        if np.any(subjects == ""):
+            raise ValueError(f"{bundle_name} contains blank subject IDs: {context}")
+        identities = np.column_stack((records, samples))
+        if np.unique(identities, axis=0).shape[0] != records.size:
+            raise ValueError(f"{bundle_name} contains duplicate beat identities: {context}")
+        for record in np.unique(records):
+            if np.unique(subjects[records == record]).size != 1:
+                raise ValueError(
+                    f"{bundle_name} record {int(record)} maps to multiple subjects: {context}"
+                )
+
     for field in ("records", "samples", "subject_groups", "y_true"):
         if not np.array_equal(np.asarray(reference[field]), np.asarray(candidate[field])):
             description = "Beat identities" if field in {"records", "samples"} else field

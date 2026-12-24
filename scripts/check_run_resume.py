@@ -21,6 +21,7 @@ def main() -> None:
         args.run_id,
         get_git_commit(),
         config_fingerprint(config),
+        checkpoint_root=config["paths"]["checkpoints"],
     )
     print("complete" if status else "new")
 

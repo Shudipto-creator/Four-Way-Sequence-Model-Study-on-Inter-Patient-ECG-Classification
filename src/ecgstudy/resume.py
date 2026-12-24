@@ -26,6 +26,7 @@ def validate_completed_run(
     run_id: str,
     expected_git_commit: str,
     expected_config_sha256: str,
+    checkpoint_root: str | Path | None = None,
 ) -> bool:
     """Return True only if a ledger row and every required artifact match exactly.
 
@@ -40,8 +41,25 @@ def validate_completed_run(
         raise RuntimeError("Cannot validate a resume without an exact configuration hash.")
 
     root = Path(results_root)
+    checkpoint_dir = Path(checkpoint_root) if checkpoint_root is not None else root / "checkpoints"
+    artifact_paths = {
+        "metadata": root / "metadata" / f"{run_id}.json",
+        "history": root / "history" / f"{run_id}.csv",
+        "checkpoint": checkpoint_dir / f"{run_id}.pt",
+        "predictions": root / "preds" / f"{run_id}.npz",
+    }
+
+    def reject_orphaned_artifacts() -> None:
+        orphaned = [str(path) for path in artifact_paths.values() if path.exists()]
+        if orphaned:
+            raise RuntimeError(
+                f"Run {run_id} has unledgered artifacts: {orphaned}. "
+                "Inspect and preserve them before starting a replacement run."
+            )
+
     ledger_path = root / "runs.csv"
     if not ledger_path.is_file():
+        reject_orphaned_artifacts()
         return False
 
     ledger = pd.read_csv(ledger_path)
@@ -55,6 +73,7 @@ def validate_completed_run(
 
     selected = ledger.loc[ledger["run_id"].astype(str) == run_id]
     if selected.empty:
+        reject_orphaned_artifacts()
         return False
     if len(selected) != 1:
         raise RuntimeError(
@@ -79,14 +98,6 @@ def validate_completed_run(
             "for the revised experiment matrix."
         )
 
-    artifact_paths = {
-        "metadata": root / "metadata" / f"{run_id}.json",
-        "history": root / "history" / f"{run_id}.csv",
-        "checkpoint": root.parent / "checkpoints" / f"{run_id}.pt",
-        "predictions": root / "preds" / f"{run_id}.npz",
-    }
-    # Checkpoints are stored under the configured checkpoints directory, which
-    # can differ from results. The authoritative path is also recorded in metadata.
     metadata_path = artifact_paths["metadata"]
     if not metadata_path.is_file() or metadata_path.stat().st_size == 0:
         raise RuntimeError(f"Completed ledger row has no usable metadata: {metadata_path}")
@@ -110,6 +121,10 @@ def validate_completed_run(
 
     checkpoint_path = Path(str(metadata.get("checkpoint", "")))
     history_path = Path(str(metadata.get("history", "")))
+    if checkpoint_path.resolve() != artifact_paths["checkpoint"].resolve():
+        raise RuntimeError(f"Metadata checkpoint path does not match configured checkpoint path for {run_id}.")
+    if history_path.resolve() != artifact_paths["history"].resolve():
+        raise RuntimeError(f"Metadata history path does not match the current results directory for {run_id}.")
     if not checkpoint_path.is_file() or checkpoint_path.stat().st_size == 0:
         raise RuntimeError(f"Completed ledger row has no usable checkpoint: {checkpoint_path}")
     if not history_path.is_file() or history_path.stat().st_size == 0:
@@ -140,8 +155,6 @@ def validate_completed_run(
             samples = np.asarray(archive["samples"])
             subject_groups = np.asarray(archive["subject_groups"]).astype(str)
     except (OSError, ValueError) as exc:
-        if isinstance(exc, RuntimeError):
-            raise
         raise RuntimeError(f"Cannot read prediction archive for {run_id}: {exc}") from exc
 
     if y_true.ndim != 1 or y_true.size == 0:

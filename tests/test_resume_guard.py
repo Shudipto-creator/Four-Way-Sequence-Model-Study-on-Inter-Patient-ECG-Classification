@@ -116,3 +116,19 @@ def test_config_fingerprint_is_stable_for_mapping_order():
 def test_unknown_commit_cannot_resume(tmp_path):
     with pytest.raises(RuntimeError, match="exact source commit"):
         validate_completed_run(tmp_path, "new_run", "unknown", "cfg123")
+
+
+
+def test_unledgered_partial_artifacts_are_not_overwritten(tmp_path):
+    (tmp_path / "checkpoints").mkdir(parents=True)
+    (tmp_path / "checkpoints" / "unfinished.pt").write_bytes(b"partial checkpoint")
+    with pytest.raises(RuntimeError, match="unledgered artifacts"):
+        validate_completed_run(tmp_path, "unfinished", "abc123", "cfg123")
+
+
+def test_unledgered_metadata_is_not_silently_ignored(tmp_path):
+    metadata_dir = tmp_path / "metadata"
+    metadata_dir.mkdir(parents=True)
+    (metadata_dir / "interrupted.json").write_text("{}", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="unledgered artifacts"):
+        validate_completed_run(tmp_path, "interrupted", "abc123", "cfg123")

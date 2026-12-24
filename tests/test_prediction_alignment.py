@@ -53,3 +53,25 @@ def test_alignment_rejects_reordered_rows():
         b[field] = b[field][::-1]
     with pytest.raises(ValueError):
         verify_aligned(a, b, "reordered rows")
+
+
+
+def test_alignment_rejects_duplicate_beat_ids_within_bundle():
+    a = example()
+    a["samples"] = np.asarray([100, 100])
+    with pytest.raises(ValueError, match="duplicate beat identities"):
+        verify_aligned(a, example(), "duplicate rows")
+
+
+def test_alignment_rejects_one_record_assigned_to_multiple_subjects():
+    a = example()
+    a["subject_groups"] = np.asarray(["a", "b"])
+    with pytest.raises(ValueError, match="multiple subjects"):
+        verify_aligned(a, example(), "inconsistent record identity")
+
+
+def test_alignment_rejects_non_integer_beat_ids():
+    a = example()
+    a["samples"] = np.asarray([100.0, 200.0])
+    with pytest.raises(ValueError, match="must be integers"):
+        verify_aligned(a, example(), "invalid identity type")
