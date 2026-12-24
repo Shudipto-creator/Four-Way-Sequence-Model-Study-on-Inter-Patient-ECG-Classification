@@ -21,15 +21,16 @@ from ecgstudy.utils import (
 
 def balanced_subset(
     labels: np.ndarray, total_samples: int = 64, seed: int = 71,
+    num_classes: int = 4,
 ) -> tuple[list[int], dict[int, int]]:
-    """Select a nearly balanced fixed subset containing every AAMI class."""
+    """Select a nearly balanced subset containing every configured task class."""
     labels = np.asarray(labels, dtype=np.int64)
-    if total_samples < 5:
-        raise ValueError("The overfit subset must contain at least one example per AAMI class.")
-    base, remainder = divmod(total_samples, 5)
+    if num_classes < 2 or total_samples < num_classes:
+        raise ValueError("The overfit subset must cover every configured task class.")
+    base, remainder = divmod(total_samples, num_classes)
     requested = {
         class_id: base + (1 if class_id < remainder else 0)
-        for class_id in range(5)
+        for class_id in range(num_classes)
     }
     rng = np.random.default_rng(seed)
     selected = []
@@ -88,11 +89,14 @@ def main():
     processed = Path(config["paths"]["processed_data"])
     index_path = processed / f"mitbih_index_{protocol}.csv"
     signal_dir = processed / "signals"
+    primary_classes = tuple(data_cfg["primary_classes"])
     full_dataset = MITBIHWindowDataset(
-        index_path, signal_dir, "train", args.window, int(data_cfg["sampling_rate"])
+        index_path, signal_dir, "train", args.window, int(data_cfg["sampling_rate"]),
+        include_classes=primary_classes,
     )
     indices, class_counts = balanced_subset(
-        full_dataset.labels, total_samples=args.samples, seed=args.seed
+        full_dataset.labels, total_samples=args.samples, seed=args.seed,
+        num_classes=len(primary_classes),
     )
     dataset = Subset(full_dataset, indices)
     loader = DataLoader(dataset, batch_size=len(dataset), shuffle=False)
@@ -115,6 +119,7 @@ def main():
         "window_seconds": args.window,
         "sample_count": len(dataset),
         "class_counts": class_counts,
+        "primary_classes": list(primary_classes),
         "device": get_hardware_info(),
         "models": {},
     }

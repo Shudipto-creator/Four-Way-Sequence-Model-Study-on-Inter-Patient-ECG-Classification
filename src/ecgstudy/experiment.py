@@ -30,8 +30,14 @@ def run_mitbih_condition(
     config = load_config_with_overrides(config_path, override_path)
     data_cfg = config["data"]["mitbih"]
     protocol = config.get("protocol", "strict_subject")
+    primary_classes = tuple(data_cfg["primary_classes"])
+    if primary_classes != ("N", "S", "V", "F"):
+        raise ValueError(
+            "The registered primary MIT-BIH task is four-class N/S/V/F. "
+            "Change this only through a dated protocol amendment."
+        )
     parameter_models = {
-        name: build_model(name, config)
+        name: build_model(name, config, num_classes=len(primary_classes))
         for name in ("bilstm", "transformer", "mamba", "hybrid")
     }
     parameter_tolerance = float(config["model"]["parameter_match_tolerance"])
@@ -64,13 +70,16 @@ def run_mitbih_condition(
         )
     set_seed(seed)
     train_ds = MITBIHWindowDataset(
-        index_path, signal_dir, "train", window_seconds, data_cfg["sampling_rate"]
+        index_path, signal_dir, "train", window_seconds, data_cfg["sampling_rate"],
+        include_classes=primary_classes,
     )
     val_ds = MITBIHWindowDataset(
-        index_path, signal_dir, "validation", window_seconds, data_cfg["sampling_rate"]
+        index_path, signal_dir, "validation", window_seconds, data_cfg["sampling_rate"],
+        include_classes=primary_classes,
     )
     test_ds = MITBIHWindowDataset(
-        index_path, signal_dir, "test", window_seconds, data_cfg["sampling_rate"]
+        index_path, signal_dir, "test", window_seconds, data_cfg["sampling_rate"],
+        include_classes=primary_classes,
     )
     train_cfg = config["training"]
     batch_size = int(train_cfg.get("micro_batch_size", 32))
@@ -88,7 +97,7 @@ def run_mitbih_condition(
     weighting = str(train_cfg.get("class_weighting", "inverse_frequency"))
     if weighting == "inverse_frequency":
         class_weights = inverse_frequency_weights(
-            train_ds.labels, len(AAMI_CLASSES),
+            train_ds.labels, len(primary_classes),
             float(train_cfg.get("class_weight_clip", 20.0)),
             normal_cap=epoch_normal_cap,
         )
@@ -101,6 +110,7 @@ def run_mitbih_condition(
         model_name, config,
         readout_mode=str(model_cfg.get("readout", "center_plus_global")),
         variant=variant,
+        num_classes=len(primary_classes),
     )
     if (
         (
@@ -219,7 +229,12 @@ def run_mitbih_condition(
         "attn_impl": getattr(model, "attn_impl", "not_applicable"),
         "epoch_cap_N": epoch_normal_cap,
         "config_sha256": config_hash,
-        "notes": "Test evaluated once after validation-only checkpoint selection.",
+        "notes": (
+            "Primary task is N/S/V/F. Q beats are retained in the source index but "
+            "excluded from training, validation selection and test scoring due to "
+            "insufficient independent support. Test evaluated once after validation-only "
+            "checkpoint selection."
+        ),
     }
     append_csv_row(results_dir / "runs.csv", row, RUN_COLUMNS)
     return {"run_id": run_id, "metrics": metrics, "training": trained, "checkpoint": str(checkpoint_path)}

@@ -16,11 +16,15 @@ def _model_section(config: dict[str, Any] | None) -> dict[str, Any]:
 
 def build_model(
     name: str, config: dict[str, Any] | None = None,
-    input_channels: int = 1, num_classes: int = 5,
+    input_channels: int = 1, num_classes: int | None = None,
     readout_mode: str | None = None, variant: str = "full",
 ) -> ECGSequenceClassifier:
     """Build one model using a common patch stem, readout, and classification head."""
     cfg = _model_section(config)
+    if num_classes is None:
+        num_classes = int(cfg.get("num_classes", 5))
+    if num_classes < 1:
+        raise ValueError("num_classes must be positive")
     d_model = int(cfg.get("d_model", 128))
     patch = int(cfg.get("patch_size", cfg.get("patch", 8)))
     dropout = float(cfg.get("dropout", cfg.get("head_dropout", 0.1)))

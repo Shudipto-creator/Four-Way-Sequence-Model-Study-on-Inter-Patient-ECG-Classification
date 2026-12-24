@@ -79,14 +79,16 @@ def main():
 
     data = config["data"]["mitbih"]
     index_path = Path(config["paths"]["processed_data"]) / f"mitbih_index_{protocol}.csv"
+    primary_classes = tuple(data["primary_classes"])
     dataset = MITBIHWindowDataset(
         index_path,
         Path(config["paths"]["processed_data"]) / "signals",
         "test",
         args.window,
         int(data["sampling_rate"]),
+        include_classes=primary_classes,
     )
-    model = build_model(args.model, config, variant=args.variant)
+    model = build_model(args.model, config, variant=args.variant, num_classes=len(primary_classes))
     payload = torch.load(checkpoint_path, map_location="cpu", weights_only=False)
     if "model_state_dict" not in payload:
         raise ValueError("Checkpoint does not contain model_state_dict.")

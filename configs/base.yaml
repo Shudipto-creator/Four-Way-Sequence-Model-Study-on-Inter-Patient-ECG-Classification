@@ -23,7 +23,9 @@ data:
     epoch_cap_n: 20000
     labels: [N, S, V, F, Q]
     primary_metric_labels: [N, S, V, F]
-    minimum_q_support_for_macro: 20
+    primary_classes: [N, S, V, F]
+    excluded_from_primary_task: [Q]
+    q_policy: "Q annotations are preserved in the source index and support report but excluded from primary training, model selection, and primary evaluation because support is insufficient after paced-record exclusion."
   ptbxl:
     database: ptb-xl
     sampling_rates: [100, 500]
@@ -34,6 +36,7 @@ data:
     likelihood_threshold: 0.0
 
 model:
+  num_classes: 4
   d_model: 128
   patch_size: 8
   dropout: 0.1

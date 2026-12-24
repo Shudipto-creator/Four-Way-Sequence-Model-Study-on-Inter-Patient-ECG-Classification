@@ -16,7 +16,7 @@ def main():
     args = parser.parse_args()
     config = load_yaml(args.config)
     models = {
-        name: build_model(name, config)
+        name: build_model(name, config, num_classes=int(config['model']['num_classes']))
         for name in ("bilstm", "transformer", "mamba", "hybrid")
     }
     report = assert_parameter_match(

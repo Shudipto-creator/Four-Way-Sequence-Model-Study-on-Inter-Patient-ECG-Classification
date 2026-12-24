@@ -10,7 +10,6 @@ import torch
 from torch.utils.data import DataLoader
 
 from ecgstudy.data.datasets import EpochCappedSampler, MITBIHWindowDataset
-from ecgstudy.data.labels import AAMI_CLASSES
 from ecgstudy.data.splits import load_validation_records, resolve_mitbih_splits
 from ecgstudy.models.factory import build_model
 from ecgstudy.train import Trainer, inverse_frequency_weights
@@ -71,6 +70,7 @@ def main():
         raise RuntimeError("G3 single-batch overfit has not passed for all four models.")
 
     data_cfg = config["data"]["mitbih"]
+    primary_classes = tuple(data_cfg["primary_classes"])
     train_cfg = config["training"]
     protocol = config.get("protocol", "strict_subject")
     split = resolve_mitbih_splits(
@@ -92,7 +92,7 @@ def main():
     model_names = ("bilstm", "transformer", "mamba", "hybrid")
 
     models_for_check = {
-        name: build_model(name, config) for name in model_names
+        name: build_model(name, config, num_classes=len(primary_classes)) for name in model_names
     }
     parameter_counts = {
         name: sum(
@@ -113,6 +113,17 @@ def main():
         "config_sha256": config_hash,
         "config_path": str(args.config),
         "protocol": protocol,
+        "primary_classes": list(primary_classes),
+        "excluded_class_support_by_split": {
+            split_name: {
+                label: int(count)
+                for label, count in MITBIHWindowDataset(
+                    index_path, processed_root / "signals", split_name, 3.0,
+                    int(data_cfg["sampling_rate"]), include_classes=primary_classes,
+                ).excluded_class_support.items()
+            }
+            for split_name in ("train", "validation", "test")
+        },
         "windows_seconds": windows,
         "seed": args.seed,
         "train_records": list(split.train_records),
@@ -144,6 +155,7 @@ def main():
             "train",
             window,
             int(data_cfg["sampling_rate"]),
+            include_classes=primary_classes,
         )
         validation_ds = MITBIHWindowDataset(
             index_path,
@@ -151,6 +163,7 @@ def main():
             "validation",
             window,
             int(data_cfg["sampling_rate"]),
+            include_classes=primary_classes,
         )
         sampler = EpochCappedSampler(train_ds, normal_cap, seed=args.seed)
         train_loader = DataLoader(
@@ -169,14 +182,14 @@ def main():
         )
         class_weights = inverse_frequency_weights(
             train_ds.labels,
-            len(AAMI_CLASSES),
+            len(primary_classes),
             float(train_cfg.get("class_weight_clip", 20.0)),
             normal_cap=normal_cap,
         )
 
         for name in model_names:
             set_seed(args.seed)
-            model = build_model(name, config)
+            model = build_model(name, config, num_classes=len(primary_classes))
             result = {
                 "status": "not_measured",
                 "parameters": parameter_counts[name],

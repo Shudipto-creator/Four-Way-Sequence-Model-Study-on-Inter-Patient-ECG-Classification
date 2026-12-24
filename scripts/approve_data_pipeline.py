@@ -45,6 +45,11 @@ def main():
             "The canonical record split is a separately labelled sensitivity analysis."
         )
     data_cfg = config["data"]["mitbih"]
+    primary_classes = tuple(data_cfg["primary_classes"])
+    if primary_classes != ("N", "S", "V", "F"):
+        raise ValueError("The primary MIT-BIH classes must be ordered N, S, V, F.")
+    if set(data_cfg.get("excluded_from_primary_task", [])) != {"Q"}:
+        raise ValueError("Q must be explicitly recorded as excluded from the primary task.")
     expected = resolve_mitbih_splits(
         protocol,
         load_validation_records(data_cfg["validation_records_file"]),
@@ -135,6 +140,11 @@ def main():
         columns=AAMI_CLASSES,
         fill_value=0,
     )
+    primary_support = support.reindex(columns=primary_classes, fill_value=0)
+    excluded_support = support.reindex(
+        columns=tuple(name for name in AAMI_CLASSES if name not in primary_classes),
+        fill_value=0,
+    )
     for required_class in ("S", "V", "F"):
         if int(support.loc["train", required_class]) <= 0:
             raise ValueError(f"Training split has no {required_class} beats.")
@@ -205,8 +215,12 @@ def main():
             "validation": len(expected.validation_records),
             "test": len(expected.test_records),
         },
-        "beat_support": support.to_dict(),
-        "total_target_beats": int(len(frame)),
+        "beat_support_all_aami_annotations": support.to_dict(),
+        "primary_classes": list(primary_classes),
+        "primary_task_beat_support": primary_support.to_dict(),
+        "excluded_class_support": excluded_support.to_dict(),
+        "q_excluded_from_primary_training_validation_and_test": True,
+        "total_aami_target_beats": int(len(frame)),
         "subject_groups": int(frame["subject_group"].nunique()),
         "signal_samples": signal_checks,
         "test_labels_inspected_for_data_integrity": True,

@@ -78,6 +78,7 @@ def main():
         return
 
     data = config["data"]["mitbih"]
+    primary_classes = tuple(data["primary_classes"])
     protocol = config.get("protocol", "strict_subject")
     index = Path(config["paths"]["processed_data"]) / f"mitbih_index_{protocol}.csv"
     signal_dir = Path(config["paths"]["processed_data"]) / "signals"
@@ -90,7 +91,8 @@ def main():
         for model in build_profile_models(name, config, args.attention_backends):
             for window in args.windows:
                 dataset = MITBIHWindowDataset(
-                    index, signal_dir, "validation", window, int(data["sampling_rate"])
+                    index, signal_dir, "validation", window, int(data["sampling_rate"]),
+                    include_classes=primary_classes,
                 )
                 for batch_size in args.batches:
                     loader = DataLoader(dataset, batch_size=batch_size, shuffle=False)

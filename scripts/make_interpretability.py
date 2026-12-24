@@ -101,7 +101,7 @@ def load_model_for_run(
     if metadata.get("config_sha256") != row.get("config_sha256"):
         raise ValueError(f"Run configuration fingerprint mismatch for {row['run_id']}")
     run_config["paths"] = config["paths"]
-    model = build_model(family, run_config)
+    model = build_model(family, run_config, num_classes=len(primary_classes))
     payload = torch.load(checkpoint, map_location="cpu", weights_only=False)
     model.load_state_dict(payload["model_state_dict"])
     model.to(device).eval()
@@ -111,8 +111,10 @@ def load_model_for_run(
         / f"mitbih_index_{run_config.get('protocol', 'strict_subject')}.csv"
     )
     signal_dir = Path(run_config["paths"]["processed_data"]) / "signals"
+    primary_classes = tuple(run_config["data"]["mitbih"]["primary_classes"])
     dataset = MITBIHWindowDataset(
-        index_path, signal_dir, "test", float(row["window_s"]), sampling_rate
+        index_path, signal_dir, "test", float(row["window_s"]), sampling_rate,
+        include_classes=primary_classes,
     )
     predictions_path = Path(config["paths"]["results"]) / "preds" / f"{row['run_id']}.npz"
     predictions = load_predictions(predictions_path)

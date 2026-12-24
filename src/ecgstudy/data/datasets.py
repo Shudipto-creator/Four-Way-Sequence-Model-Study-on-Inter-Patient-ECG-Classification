@@ -16,18 +16,38 @@ class MITBIHWindowDataset(Dataset):
     def __init__(
         self, index_csv: str | Path, signal_dir: str | Path, split: str,
         window_seconds: float, sampling_rate: int = 360,
+        include_classes: tuple[str, ...] | list[str] | None = None,
     ):
         frame = pd.read_csv(index_csv)
         required = {"record", "sample", "label", "split", "subject_group"}
         missing = required - set(frame.columns)
         if missing:
             raise ValueError(f"Index is missing columns: {sorted(missing)}")
-        self.frame = frame.loc[frame["split"] == split].reset_index(drop=True)
-        if self.frame.empty:
+        split_frame = frame.loc[frame["split"] == split].copy()
+        if split_frame.empty:
             raise ValueError(f"No indexed beats for split {split!r}")
-        unknown = set(self.frame["label"]) - set(LABEL_TO_ID)
+        unknown = set(split_frame["label"]) - set(LABEL_TO_ID)
         if unknown:
             raise ValueError(f"Unknown AAMI labels: {sorted(unknown)}")
+        requested = tuple(AAMI_CLASSES if include_classes is None else include_classes)
+        if not requested or len(requested) != len(set(requested)):
+            raise ValueError("include_classes must contain unique, non-empty class names")
+        if not set(requested).issubset(AAMI_CLASSES):
+            raise ValueError(f"include_classes contains unknown AAMI classes: {requested}")
+        self.class_names = requested
+        self.label_to_id = {name: index for index, name in enumerate(requested)}
+        excluded = split_frame.loc[~split_frame["label"].isin(requested), "label"]
+        self.excluded_class_support = {
+            name: int((excluded == name).sum()) for name in AAMI_CLASSES if name not in requested
+        }
+        self.split_class_support = {
+            name: int((split_frame["label"] == name).sum()) for name in AAMI_CLASSES
+        }
+        self.frame = split_frame.loc[split_frame["label"].isin(requested)].reset_index(drop=True)
+        if self.frame.empty:
+            raise ValueError(
+                f"No beats remain in split {split!r} after filtering to {requested}"
+            )
         self.signal_dir = Path(signal_dir)
         self.length_samples = int(round(window_seconds * sampling_rate))
         self.window_seconds = float(window_seconds)
@@ -52,7 +72,7 @@ class MITBIHWindowDataset(Dataset):
         record, sample = int(row.record), int(row["sample"])
         window = extract_centered_window(self._signal(record), sample, self.length_samples)
         x = torch.from_numpy(np.array(window, dtype=np.float32, copy=True)).unsqueeze(0)
-        y = torch.tensor(LABEL_TO_ID[str(row.label)], dtype=torch.long)
+        y = torch.tensor(self.label_to_id[str(row.label)], dtype=torch.long)
         metadata = {
             "record": record,
             "sample": sample,
@@ -63,7 +83,7 @@ class MITBIHWindowDataset(Dataset):
 
     @property
     def labels(self) -> np.ndarray:
-        return self.frame["label"].map(LABEL_TO_ID).to_numpy(dtype=np.int64)
+        return self.frame["label"].map(self.label_to_id).to_numpy(dtype=np.int64)
 
     @property
     def records(self) -> np.ndarray:

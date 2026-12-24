@@ -6,7 +6,6 @@ from pathlib import Path
 import math
 from torch.utils.data import DataLoader
 from ecgstudy.data.datasets import EpochCappedSampler, MITBIHWindowDataset
-from ecgstudy.data.labels import AAMI_CLASSES
 from ecgstudy.data.splits import load_validation_records, resolve_mitbih_splits
 from ecgstudy.models.factory import build_model
 from ecgstudy.train import Trainer, inverse_frequency_weights
@@ -29,8 +28,15 @@ def main():
     )
     index_path = Path(config["paths"]["processed_data"]) / f"mitbih_index_{split.protocol}.csv"
     signal_dir = Path(config["paths"]["processed_data"]) / "signals"
-    train_ds = MITBIHWindowDataset(index_path, signal_dir, "train", 3.0, data["sampling_rate"])
-    val_ds = MITBIHWindowDataset(index_path, signal_dir, "validation", 3.0, data["sampling_rate"])
+    primary_classes = tuple(data["primary_classes"])
+    train_ds = MITBIHWindowDataset(
+        index_path, signal_dir, "train", 3.0, data["sampling_rate"],
+        include_classes=primary_classes,
+    )
+    val_ds = MITBIHWindowDataset(
+        index_path, signal_dir, "validation", 3.0, data["sampling_rate"],
+        include_classes=primary_classes,
+    )
     train_cfg = config["training"]
     batch = int(train_cfg.get("micro_batch_size", 32))
     train_loader = DataLoader(
@@ -39,7 +45,7 @@ def main():
     )
     val_loader = DataLoader(val_ds, batch_size=batch, shuffle=False)
     weights = inverse_frequency_weights(
-        train_ds.labels, len(AAMI_CLASSES),
+        train_ds.labels, len(primary_classes),
         float(train_cfg["class_weight_clip"]),
         normal_cap=int(data["epoch_cap_n"]),
     )
@@ -49,6 +55,7 @@ def main():
         "protocol": split.protocol, "validation_records": list(split.validation_records),
         "config_path": str(args.config), "config_sha256": sha256_file(args.config),
         "window_seconds": 3.0, "seed": 0, "epochs_requested": epochs,
+        "primary_classes": list(primary_classes),
         "learning_rate_grid": [float(value) for value in train_cfg["learning_rate_grid"]],
         "models": {}, "hardware": get_hardware_info(),
         "selection_rule": "highest validation macro F1 over N,S,V,F; ties prefer lower LR",
