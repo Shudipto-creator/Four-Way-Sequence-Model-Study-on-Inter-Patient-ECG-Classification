@@ -18,7 +18,7 @@ from ecgstudy.models.factory import (
 from ecgstudy.train import Trainer, inverse_frequency_weights
 from ecgstudy.utils import (
     RUN_COLUMNS, append_csv_row, get_git_commit, get_hardware_info, init_result_ledgers,
-    load_config_with_overrides, set_seed, sha256_file, utc_timestamp, write_json_atomic,
+    load_config_with_overrides, load_yaml, set_seed, sha256_file, utc_timestamp, write_json_atomic,
 )
 
 
