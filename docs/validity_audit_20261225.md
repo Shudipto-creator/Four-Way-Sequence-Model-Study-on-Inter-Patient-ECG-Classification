@@ -1,0 +1,33 @@
+# Validity audit and next study phase
+
+Date: 2026-12-25. This is a prospective amendment, not a result. Preserve the original hypotheses and existing run ledgers. No full training is authorized by this document.
+
+## What is already in place
+
+The primary split moves record 202 into development with record 201, and uses the remaining 21 conventional test records. The validation records are fixed. The existing study compares four model families, four windows and five seeds. The probe is synthetic and is not evidence of clinical detection.
+
+## Literature and scope
+
+De Chazal et al. (2004), DOI 10.1109/TBME.2004.827359, is the conventional split reference. The PhysioNet MIT BIH documentation identifies 201 and 202 as one subject. The strict split is not identical to the conventional split. Report both separately if the conventional sensitivity analysis is run.
+
+Xia et al. (2023), DOI 10.1016/j.bspc.2023.105271, already study adjacent beats with a Transformer and local encoders. Guo et al. (2018), arXiv:1810.04121, compare convolutional and recurrent models on inter patient ECG. A 2026 preprint by Alforja and Aban, DOI 10.64898/2026.10.04.26364683, examines timing and context features and patient bootstrap intervals, but uses one training seed. These are not evidence that our proposed model wins. Do not claim novelty for using attention, recurrence, context or patient splits alone.
+
+## Immediate validity improvement
+
+Paired comparisons must match record and sample IDs in addition to labels and patient groups. Two different beats can have identical labels and patient groups. The statistical analysis script now checks the beat IDs and array shapes before paired inference. Existing archives without these fields must be regenerated from the original checkpoints or excluded with an explicit explanation.
+
+## Remaining work before publication grade training
+
+1. Add a matched convolutional baseline and a timing only baseline. Specify equal tuning budgets and select all hyperparameters on development data. Do not compare against published numbers as if protocols were identical.
+2. Audit context comparisons for identical target beats, padding and lead availability. Add a controlled context ablation that separates extra waveform information from rhythm timing and boundary artifacts.
+3. Add independent external validation with compatible beat annotations, a documented label mapping and lead selection. Do not treat PTB XL record level diagnoses as MIT BIH beat labels. Lock external test data before tuning.
+4. Quantify patient and training seed uncertainty separately. The current patient bootstrap averages fixed seeds; it does not resample training seeds. Report per seed values and patient support, especially for S and F. Consider a paired crossed patient and seed bootstrap as a sensitivity analysis, with limitations from five seeds.
+5. Specify primary contrasts, multiplicity control and practical effect margins before viewing test results. A confidence interval containing zero does not establish equivalence or noninferiority.
+6. Audit class Q handling and missing class bootstrap replicates. Report class support by independent subject, and report how often a bootstrap draw lacks a class. Do not silently drop failed or incomplete runs.
+7. Check runtime and memory comparisons under identical hardware, precision, batch size and backend. Three point slopes are empirical finite range fits, not proof of asymptotic complexity.
+8. Add a causal preprocessing and context experiment only if making real time claims. The current zero phase filtering, full record normalization, bidirectional models and reference beat locations define an offline annotation assisted task.
+9. Freeze the revised protocol, test code and dataset provenance before final training. Report negative results and all deviations.
+
+## Limits
+
+This audit is targeted, not a systematic review of every journal. No new training or external validation has been performed. The added alignment check does not implement the remaining experiments. Existing hypotheses are unchanged; any new analyses require a dated amendment.

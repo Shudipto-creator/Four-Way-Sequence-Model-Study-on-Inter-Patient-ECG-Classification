@@ -21,7 +21,7 @@ def load_prediction(path: Path):
     if not path.is_file():
         raise FileNotFoundError(f"Missing prediction file for completed run: {path}")
     with np.load(path, allow_pickle=False) as archive:
-        required = {"y_true", "y_pred", "subject_groups"}
+        required = {"y_true", "y_pred", "subject_groups", "records", "samples"}
         missing = required - set(archive.files)
         if missing:
             raise ValueError(f"{path} is missing prediction arrays: {sorted(missing)}")
@@ -29,10 +29,18 @@ def load_prediction(path: Path):
             "y_true": archive["y_true"].astype(np.int64),
             "y_pred": archive["y_pred"].astype(np.int64),
             "subject_groups": archive["subject_groups"].astype(str),
+            "records": archive["records"].astype(np.int64),
+            "samples": archive["samples"].astype(np.int64),
         }
 
 
 def verify_aligned(reference: dict, candidate: dict, context: str):
+    for field in ("y_true", "y_pred", "subject_groups", "records", "samples"):
+        if candidate[field].shape != candidate["y_true"].shape or reference[field].shape != reference["y_true"].shape:
+            raise ValueError(f"Invalid {field} shape: {context}")
+    for field in ("records", "samples"):
+        if not np.array_equal(reference[field], candidate[field]):
+            raise ValueError(f"Beat identities are not aligned ({field}): {context}")
     if not np.array_equal(reference["y_true"], candidate["y_true"]):
         raise ValueError(f"Targets are not aligned: {context}")
     if not np.array_equal(reference["subject_groups"], candidate["subject_groups"]):
