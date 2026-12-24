@@ -15,7 +15,7 @@ from ecgstudy.models.factory import build_model
 from ecgstudy.utils import load_yaml
 
 
-LABELS = ("N", "S", "V", "F", "Q")
+LABELS = ("N", "S", "V", "F")
 LABEL_TO_ID = {name: index for index, name in enumerate(LABELS)}
 
 

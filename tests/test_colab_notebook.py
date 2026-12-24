@@ -57,7 +57,8 @@ def test_colab_notebook_mounts_drive_and_fingerprints_experiment_artifacts():
 
 def test_colab_notebook_never_approves_data_compute_or_training_by_default():
     notebook_text = "\n".join(code_cells(load_notebook()))
-    assert "APPROVE_G1 = False" in notebook_text
+    assert "G1_REVIEWED_BY_USER = False" in notebook_text
+    assert 'G1_REVIEW_REASON = ""' in notebook_text
     assert "APPROVE_COMPUTE_TIER = False" in notebook_text
     assert "LAUNCH_APPROVED_EXPERIMENTS = False" in notebook_text
     assert "approve_compute_tier.py --tier C" not in notebook_text

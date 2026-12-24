@@ -22,6 +22,43 @@ from ecgstudy.utils import (
 )
 
 
+def validate_g1_data_approval(
+    config_path: str | Path,
+    config: dict,
+    index_path: str | Path,
+) -> dict:
+    """Refuse training unless the human-reviewed data gate matches this exact run."""
+    protocol = str(config.get("protocol", "strict_subject"))
+    data_cfg = config["data"]["mitbih"]
+    primary_classes = tuple(data_cfg["primary_classes"])
+    results_root = Path(config["paths"]["results"])
+    approval_path = results_root / "gates" / "G1_data_approval.json"
+    manifest_path = Path(index_path).parent / f"manifest_{protocol}.json"
+    for path in (approval_path, index_path, manifest_path):
+        if not path.is_file():
+            raise FileNotFoundError(
+                f"Required G1 evidence is missing: {path}. "
+                "Preprocess MIT-BIH and complete human review before training."
+            )
+    approval = json.loads(approval_path.read_text(encoding="utf-8"))
+    checks = {
+        "status": approval.get("status") == "approved_after_data_review",
+        "source revision": approval.get("git_commit") == get_git_commit(),
+        "base configuration": approval.get("config_sha256") == sha256_file(config_path),
+        "protocol": approval.get("protocol") == protocol,
+        "primary classes": tuple(approval.get("primary_classes", ())) == primary_classes,
+        "processed index": approval.get("index_sha256") == sha256_file(index_path),
+        "preprocessing manifest": approval.get("manifest_sha256") == sha256_file(manifest_path),
+    }
+    failed = [name for name, passed in checks.items() if not passed]
+    if failed:
+        raise RuntimeError(
+            "G1 approval is stale or incompatible: " + ", ".join(failed)
+            + ". Reprocess or re-review the dataset and regenerate G1."
+        )
+    return approval
+
+
 def run_mitbih_condition(
     config_path: str | Path, model_name: str, window_seconds: float,
     seed: int, variant: str = "full", override_path: str | Path | None = None,
@@ -68,6 +105,7 @@ def run_mitbih_condition(
         raise FileNotFoundError(
             f"Missing {index_path}. Run scripts/preprocess.py with protocol {protocol} first."
         )
+    validate_g1_data_approval(config_path, config, index_path)
     set_seed(seed)
     train_ds = MITBIHWindowDataset(
         index_path, signal_dir, "train", window_seconds, data_cfg["sampling_rate"],
@@ -197,7 +235,8 @@ def run_mitbih_condition(
     f1, precision, recall = metrics["f1"], metrics["precision"], metrics["recall"]
     row = {
         "run_id": run_id, "timestamp": utc_timestamp(), "git_commit": get_git_commit(),
-        "protocol": protocol, "dataset": "MIT-BIH", "task": "AAMI beat classification",
+        "protocol": protocol, "dataset": "MIT-BIH",
+        "task": "four-class AAMI-superclass beat classification (N,S,V,F; Q excluded)",
         "model": model.model_name, "variant": run_label, "window_s": window_seconds,
         "sampling_rate_hz": int(data_cfg["sampling_rate"]),
         "length_samples": length_samples, "tokens": int(np.ceil(length_samples / patch)),
@@ -209,15 +248,16 @@ def run_mitbih_condition(
         "test_macro_f1_4": metrics["macro_f1_4"],
         "test_macro_f1_5": metrics["macro_f1_5"],
         "test_primary_metric": metrics["macro_f1_4"],
-        "f1_N": f1["N"], "f1_S": f1["S"], "f1_V": f1["V"], "f1_F": f1["F"], "f1_Q": f1["Q"],
+        "f1_N": f1["N"], "f1_S": f1["S"], "f1_V": f1["V"], "f1_F": f1["F"],
+        "f1_Q": f1.get("Q", ""),
         "prec_N": precision["N"], "rec_N": recall["N"],
         "prec_S": precision["S"], "rec_S": recall["S"],
         "prec_V": precision["V"], "rec_V": recall["V"],
         "prec_F": precision["F"], "rec_F": recall["F"],
-        "prec_Q": precision["Q"], "rec_Q": recall["Q"],
+        "prec_Q": precision.get("Q", ""), "rec_Q": recall.get("Q", ""),
         "support_N": metrics["support"]["N"], "support_S": metrics["support"]["S"],
         "support_V": metrics["support"]["V"], "support_F": metrics["support"]["F"],
-        "support_Q": metrics["support"]["Q"],
+        "support_Q": metrics["support"].get("Q", ""),
         "test_auroc": "", "train_time_s": trained["train_time_s"],
         "epoch_time_s": trained["mean_epoch_time_s"],
         "train_epoch_time_s": trained["mean_train_epoch_time_s"],
@@ -230,9 +270,9 @@ def run_mitbih_condition(
         "epoch_cap_N": epoch_normal_cap,
         "config_sha256": config_hash,
         "notes": (
-            "Primary task is N/S/V/F. Q beats are retained in the source index but "
-            "excluded from training, validation selection and test scoring due to "
-            "insufficient independent support. Test evaluated once after validation-only "
+            "Primary task is four-class N/S/V/F. Q annotations remain in the source "
+            "index for provenance but are outside the model target space and all "
+            "primary evaluation denominators. Test evaluated once after validation-only "
             "checkpoint selection."
         ),
     }

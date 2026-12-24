@@ -3,6 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 import numpy as np
 import torch
+from ecgstudy.data.labels import AAMI_CLASSES
 from ecgstudy.metrics import multiclass_metrics
 
 @torch.no_grad()
@@ -41,9 +42,25 @@ def predict_classifier(model, loader, device: str | torch.device = "auto") -> di
         "samples": np.asarray(samples, dtype=np.int64),
     }
 
+def _class_names_for_loader(loader) -> tuple[str, ...]:
+    """Use the label space actually emitted by the dataset, including filtered tasks."""
+    dataset = getattr(loader, "dataset", None)
+    visited = set()
+    while dataset is not None and id(dataset) not in visited:
+        visited.add(id(dataset))
+        names = getattr(dataset, "class_names", None)
+        if names is not None:
+            return tuple(names)
+        dataset = getattr(dataset, "dataset", None)
+    return AAMI_CLASSES
+
+
 def evaluate_classifier(model, loader, device: str | torch.device = "auto") -> tuple[dict, dict]:
     outputs = predict_classifier(model, loader, device)
-    metrics = multiclass_metrics(outputs["y_true"], outputs["y_pred"])
+    metrics = multiclass_metrics(
+        outputs["y_true"], outputs["y_pred"],
+        class_names=_class_names_for_loader(loader),
+    )
     return metrics, outputs
 
 def save_predictions(path: str | Path, outputs: dict) -> None:

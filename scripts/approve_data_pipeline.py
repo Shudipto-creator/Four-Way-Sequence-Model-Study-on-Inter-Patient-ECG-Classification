@@ -157,11 +157,17 @@ def main():
         }
         for split_name in ("train", "validation", "test")
     }
-    for required_class in ("S", "V", "F"):
-        if int(support.loc["train", required_class]) <= 0:
-            raise ValueError(f"Training split has no {required_class} beats.")
-        if int(support.loc["validation", required_class]) <= 0:
-            raise ValueError(f"Validation split has no {required_class} beats.")
+    for split_name in ("train", "validation", "test"):
+        for required_class in primary_classes:
+            if int(support.loc[split_name, required_class]) <= 0:
+                raise ValueError(
+                    f"{split_name} split has no primary {required_class} beats."
+                )
+            if patient_support[split_name][required_class] <= 0:
+                raise ValueError(
+                    f"{split_name} split has no independent patient supporting "
+                    f"primary class {required_class}."
+                )
     record_metadata = manifest.get("record_metadata", {})
     raw_hashes = manifest.get("raw_file_sha256", {})
     expected_names = {f"{int(record):03d}" for record in expected.all_records}

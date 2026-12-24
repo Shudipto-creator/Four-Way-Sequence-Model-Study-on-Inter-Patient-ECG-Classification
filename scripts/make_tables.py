@@ -188,9 +188,12 @@ def table_main_results(runs: pd.DataFrame, results_root: Path) -> pd.DataFrame:
     return grouped
 
 
-def table_class_metrics(runs: pd.DataFrame) -> pd.DataFrame:
+def table_class_metrics(
+    runs: pd.DataFrame,
+    primary_classes: tuple[str, ...] = ("N", "S", "V", "F"),
+) -> pd.DataFrame:
     metric_columns = [
-        name for label in ("N", "S", "V", "F", "Q")
+        name for label in primary_classes
         for name in (f"prec_{label}", f"rec_{label}", f"f1_{label}", f"support_{label}")
         if name in runs.columns
     ]
@@ -223,7 +226,10 @@ def main():
     write_table(table_hyperparameters(config, root), output, "T2_hyperparameters")
     write_table(table_parameter_counts(config, root), output, "T3_parameter_counts")
     write_table(table_main_results(runs, root), output, "T4_main_results")
-    write_table(table_class_metrics(runs), output, "T5_per_class_metrics")
+    write_table(
+        table_class_metrics(runs, tuple(config["data"]["mitbih"]["primary_classes"])),
+        output, "T5_per_class_metrics",
+    )
 
     paired_path = root / "statistics" / "paired_patient_bootstrap_seed_averaged.csv"
     write_table(read_csv(paired_path), output, "T6_paired_model_differences")

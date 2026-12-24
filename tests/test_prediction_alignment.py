@@ -33,5 +33,5 @@ def test_missing_prediction_rows_fail():
     a = example()
     b = example()
     b["y_pred"] = np.array([0])
-    with pytest.raises(ValueError, match="Invalid y_pred shape"):
+    with pytest.raises(ValueError, match="y_pred shape"):
         verify_aligned(a, b, "missing prediction")
