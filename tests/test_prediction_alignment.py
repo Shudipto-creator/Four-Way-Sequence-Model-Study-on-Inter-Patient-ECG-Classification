@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from scripts.statistical_analysis import verify_aligned
+from ecgstudy.stats import verify_prediction_alignment as verify_aligned
 
 
 def example():

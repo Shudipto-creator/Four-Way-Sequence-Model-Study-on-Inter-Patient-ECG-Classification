@@ -49,3 +49,16 @@ No performance value, confidence interval, fitted slope, or figure derived from 
 **Decision.** Before any final training or test analysis, define the H5(a) non-inferiority margin as 0.05 absolute probe accuracy. The hybrid passes only when the lower bound of the paired confidence interval for hybrid minus Transformer is greater than -0.05 at every registered probe distance. An interval entirely below -0.05 indicates inferiority beyond the margin. All other cases are inconclusive. This margin is a methodological choice for the synthetic probe only and is not a clinical threshold.
 
 **Effect.** The hypothesis evaluation script now uses the margin rule. The original hypothesis file is retained unchanged; this amendment is part of the audit trail.
+
+
+## Amendment A7, 2026-12-25: define the primary MIT-BIH endpoint as four class
+
+**Issue.** The previous implementation constructed five output logits and trained on N, S, V, F and Q, while the primary score averaged only N, S, V and F. In the reviewed strict-subject index, Q had only four training annotations, four validation annotations and seven test annotations. These four Q training observations received a clipped inverse-frequency class weight and could affect optimization despite Q being outside the primary metric. Q test annotations could also be predicted as one of the four primary classes and count as false positives. The old endpoint therefore did not consistently implement either a four-class or a five-class task.
+
+**Decision.** The primary MIT-BIH task is explicitly N/S/V/F. Q annotations remain in the source index and preprocessing support tables for provenance, but Q is excluded from model training, validation-based model selection, primary test scoring, and primary inference. The MIT-BIH model head has four output logits. The source index still records all five AAMI annotation groups. This is a four-class task, not a five-class AAMI result.
+
+**Rationale.** The available Q support after paced-record exclusions is too small to estimate a reliable five-class classifier or class-specific performance. Four-class scores must not be presented as five-class performance.
+
+**Implementation.** The config declares primary_classes as N, S, V, F and Q as excluded from the primary task. The MIT-BIH dataset loader filters to the configured primary classes and reports excluded-class support. The model factory uses the configured four logits for MIT-BIH. Learning-rate selection, parameter matching, G3, G4, inference profiling, checkpoint reproduction and interpretability loading use the same class policy. PTB-XL and synthetic demo tasks retain their independently specified output dimensions.
+
+**Effect on previous artifacts.** Previous five-logit MIT-BIH checkpoints, parameter counts, G2/G3/G4 approvals, learning-rate files, run manifests and result ledgers do not apply to this revised protocol. Do not resume or combine them with the four-class run. Reprocess and review G1, then regenerate all later gates and tuning artifacts on the new source and configuration revision.

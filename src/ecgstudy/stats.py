@@ -510,3 +510,123 @@ def fit_loglog_slope(lengths, measurements) -> dict:
         "slope": float(slope), "intercept": float(intercept), "r_squared": r_squared,
         "n_points": int(x.size), "fit_min": float(x.min()), "fit_max": float(x.max()),
     }
+
+
+def verify_prediction_alignment(reference: dict, candidate: dict, context: str = "") -> None:
+    """Validate that two prediction bundles refer to exactly the same beat rows."""
+    fields = ("y_true", "y_pred", "subject_groups", "records", "samples")
+    for bundle_name, bundle in (("reference", reference), ("candidate", candidate)):
+        missing = set(fields) - set(bundle)
+        if missing:
+            raise ValueError(f"{bundle_name} prediction bundle is missing fields: {sorted(missing)}")
+        target = np.asarray(bundle["y_true"])
+        if target.ndim != 1:
+            raise ValueError(f"{bundle_name} y_true must be one-dimensional: {context}")
+        for field in fields[1:]:
+            values = np.asarray(bundle[field])
+            if values.ndim != 1 or values.shape != target.shape:
+                raise ValueError(f"Invalid {bundle_name} {field} shape: {context}")
+    for field in ("records", "samples", "subject_groups", "y_true"):
+        if not np.array_equal(np.asarray(reference[field]), np.asarray(candidate[field])):
+            description = "Beat identities" if field in {"records", "samples"} else field
+            raise ValueError(f"{description} are not aligned ({field}): {context}")
+
+
+def cluster_seed_bootstrap_paired_macro_f1(
+    y_true,
+    predictions_a: dict,
+    predictions_b: dict,
+    groups,
+    labels=(0, 1, 2, 3),
+    n_resamples: int = 5000,
+    confidence: float = 0.95,
+    seed: int = 0,
+) -> dict:
+    """Paired crossed bootstrap over patient clusters and matched training seeds.
+
+    Patient groups are sampled as intact clusters and seed IDs are sampled as
+    paired blocks. Both models receive identical sampled patients and seeds.
+    The interval is a sensitivity analysis over the observed finite seed set,
+    not a replacement for additional independently trained seeds.
+    """
+    y_true = np.asarray(y_true, dtype=np.int64)
+    groups = np.asarray(groups, dtype=str)
+    if y_true.ndim != 1 or groups.shape != y_true.shape:
+        raise ValueError("Targets and patient groups must be equal one-dimensional arrays")
+    if set(predictions_a) != set(predictions_b) or not predictions_a:
+        raise ValueError("Both models must provide predictions for the same non-empty seed set")
+    if n_resamples < 1 or not 0.0 < confidence < 1.0:
+        raise ValueError("Require positive resamples and confidence strictly between 0 and 1")
+
+    seeds = sorted(predictions_a)
+    pred_a, pred_b = {}, {}
+    for run_seed in seeds:
+        pred_a[run_seed] = np.asarray(predictions_a[run_seed], dtype=np.int64)
+        pred_b[run_seed] = np.asarray(predictions_b[run_seed], dtype=np.int64)
+        if pred_a[run_seed].shape != y_true.shape or pred_b[run_seed].shape != y_true.shape:
+            raise ValueError(f"Prediction shape mismatch for seed {run_seed}")
+
+    unique_groups = np.unique(groups)
+    if unique_groups.size < 2:
+        raise ValueError("At least two independent patient groups are required")
+    group_indices = {group: np.flatnonzero(groups == group) for group in unique_groups}
+    class_group_ids = {
+        int(label): set(groups[y_true == label].tolist()) for label in labels
+    }
+    class_subject_support = {
+        str(label): int(len(class_group_ids[int(label)])) for label in labels
+    }
+
+    point_a = float(np.mean([
+        f1_score(y_true, pred_a[run_seed], labels=list(labels),
+                 average="macro", zero_division=0)
+        for run_seed in seeds
+    ]))
+    point_b = float(np.mean([
+        f1_score(y_true, pred_b[run_seed], labels=list(labels),
+                 average="macro", zero_division=0)
+        for run_seed in seeds
+    ]))
+
+    rng = np.random.default_rng(seed)
+    differences = np.empty(n_resamples, dtype=np.float64)
+    absent_counts = {str(label): 0 for label in labels}
+    for iteration in range(n_resamples):
+        sampled_groups = rng.choice(unique_groups, size=len(unique_groups), replace=True)
+        selected = np.concatenate([group_indices[group] for group in sampled_groups])
+        sampled_seeds = rng.choice(seeds, size=len(seeds), replace=True)
+        sampled_group_set = set(sampled_groups.tolist())
+        for label in labels:
+            if not (sampled_group_set & class_group_ids[int(label)]):
+                absent_counts[str(label)] += 1
+
+        replicate_a = np.mean([
+            f1_score(y_true[selected], pred_a[run_seed][selected],
+                     labels=list(labels), average="macro", zero_division=0)
+            for run_seed in sampled_seeds
+        ])
+        replicate_b = np.mean([
+            f1_score(y_true[selected], pred_b[run_seed][selected],
+                     labels=list(labels), average="macro", zero_division=0)
+            for run_seed in sampled_seeds
+        ])
+        differences[iteration] = replicate_a - replicate_b
+
+    alpha = 1.0 - confidence
+    low, high = np.quantile(differences, [alpha / 2.0, 1.0 - alpha / 2.0])
+    return {
+        "estimate_a": point_a,
+        "estimate_b": point_b,
+        "difference": point_a - point_b,
+        "ci_low": float(low),
+        "ci_high": float(high),
+        "n_groups": int(unique_groups.size),
+        "n_seeds": int(len(seeds)),
+        "n_resamples": int(n_resamples),
+        "confidence": confidence,
+        "class_subject_support": class_subject_support,
+        "bootstrap_absent_class_fraction": {
+            key: float(value / n_resamples) for key, value in absent_counts.items()
+        },
+        "interval_type": "paired crossed patient and training-seed percentile bootstrap",
+    }

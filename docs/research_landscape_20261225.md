@@ -51,9 +51,9 @@ The main comparison omits a strong 1D CNN or dilated ResNet baseline even though
 
 Longer waveform windows expose morphology, baseline, neighboring QRS complexes and rhythm. The current duration experiment cannot attribute a gain specifically to temporal sequence modeling. Add an RR-only baseline using documented beat timing features, plus a morphology-only or centre-region control. Any RR control derived from reference annotations must be labelled annotation-assisted and non-deployable; a deployable version must use a fixed, independently evaluated QRS detector.
 
-### 3. Q-class policy is unresolved
+### 3. Q-class policy
 
-The current index contains Q beats, but after excluding paced records the observed Q support is only four in train, four in validation and seven in test in the previously reviewed preprocessing output. Several established four-class protocols omit Q because it is too rare after paced-record exclusions. The current implementation trains a five-logit head with only four Q training examples, while its primary metric averages N, S, V and F. This mismatch requires a deliberate decision before final training: either use a four-class primary task and exclude Q from all model selection and scoring, or retain a genuinely five-class task only if independent patient support is sufficient. Do not present a four-class macro score as a complete five-class AAMI evaluation. Record the exact excluded Q counts and metric denominator.
+The previous implementation trained a five-logit head with only four Q training examples, while the primary metric averaged N, S, V and F. Q test beats could still count as false positives against those four classes. This was inconsistent with a four-class task. A dated protocol amendment now defines N/S/V/F as the primary task and excludes Q from all model fitting, validation selection and primary test scoring. Q remains in the source index and support report. This implementation change is prospective and invalidates the old G2/G3/G4 approvals, learning-rate files and checkpoints. The four-class analysis must never be described as five-class performance.
 
 ### 4. Hyperparameter selection and early stopping share validation data
 
@@ -81,7 +81,7 @@ Three-point log-log slopes over finite synthetic lengths are descriptive empiric
 
 ## Required order of work before final training
 
-1. Lock the primary Q-class policy and update every loader, metric, configuration, notebook, report and test consistently.
+1. The four-class N/S/V/F policy is implemented in the source and must be tested end to end. Reprocess and reapprove G1, then rerun G2, G3 and G4 on this exact revision.
 2. Add a parameter and compute matched 1D CNN baseline. Add a carefully labelled rhythm-only control.
 3. Audit all window comparisons for identical target beat IDs and quantify edge padding and context availability.
 4. Replace or supplement the single validation-set learning-rate search with development-only grouped selection.

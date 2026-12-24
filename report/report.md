@@ -39,7 +39,7 @@ The registered hypotheses H1 to H5 include context gains, scaling slopes, recall
 
 ### 3.1 MIT-BIH Arrhythmia Database
 
-The primary task is single-beat classification using the AAMI superclasses:
+The source index preserves annotations from all five AAMI superclasses. The primary classification task is four-class N/S/V/F. Q annotations are retained for provenance and support accounting, but excluded from primary model training, validation selection, and primary test evaluation because only four, four, and seven Q beats were present in the reviewed train, validation, and test cohorts. The model therefore produces four logits. This study is not a five-class AAMI classifier. The annotation groups are:
 
 | Class | Annotation symbols |
 |---|---|
@@ -112,11 +112,11 @@ The block returns a residual update followed by final normalization. Local atten
 
 The planned optimizer is AdamW with weight decay 0.01, linear warmup over 5 percent of the training steps, cosine decay, and gradient clipping at 1.0. The effective batch size is 128, using micro-batches and gradient accumulation as required. Early stopping monitors validation macro F1 with patience 10, up to 60 epochs. The learning-rate candidates are 0.001, 0.0005, and 0.0002. One rate is selected for each model using seed 0 and the 3 second validation condition only; the selected value is frozen for other MIT-BIH window lengths. Final seeds are fixed as 0 through 4 unless the measured compute budget justifies a documented reduced tier.
 
-Training uses inverse-frequency class weights, normalized to mean one and clipped at 20. Each epoch includes all abnormal training beats and a fresh random subset of up to 20,000 N beats. Validation and test evaluation use every eligible beat. No threshold, checkpoint, or model choice is selected using test data.
+Training uses inverse-frequency class weights for N, S, V and F only, normalized to mean one and clipped at 20. Q annotations are not presented to the model. Each epoch includes all abnormal primary-class training beats and a fresh random subset of up to 20,000 N beats. Validation and test evaluation use every eligible beat. No threshold, checkpoint, or model choice is selected using test data.
 
 ## 7. Evaluation and statistical analysis
 
-The main MIT-BIH metric is macro F1 over N, S, V, and F. Per-class precision, sensitivity, F1, support, and confusion matrices are also reported. The five-class result is included only when the Q support meets the registered minimum; otherwise Q is shown separately and excluded from the macro average.
+The primary MIT-BIH metric is four-class macro F1 over N, S, V and F. Per-class precision, sensitivity, F1, support, and confusion matrices are reported. Q is excluded from model targets, validation selection and primary testing. Q support is reported separately from the immutable five-group annotation index. The four-class result must not be described as a five-class AAMI result.
 
 Model results are summarized as mean and standard deviation across seeds. For the synthetic exact-recall probe, uncertainty is estimated with a patient node bootstrap for dyadic sequences. Unique physical patients are resampled once, and each sequence receives the product of the sampled multiplicities of its KEY patient and filler donor. The same patient multiplicity is therefore applied when a person appears in either role, preserving dependence across roles. Paired comparisons use identical sampled node weights for both models and average differences across matched seeds. Beats and sequences are not treated as independent patients. The two-way intervals are diagnostic for the probe and are reported separately from MIT-BIH classification intervals. The number of pairwise comparisons is stated, and multiplicity is discussed.
 

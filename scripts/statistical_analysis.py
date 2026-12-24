@@ -14,6 +14,7 @@ from ecgstudy.stats import (
     cluster_bootstrap_seed_averaged_paired_macro_f1,
     cluster_seed_bootstrap_paired_macro_f1,
     fit_loglog_slope,
+    verify_prediction_alignment,
 )
 from ecgstudy.utils import get_git_commit, utc_timestamp
 
@@ -36,16 +37,7 @@ def load_prediction(path: Path):
 
 
 def verify_aligned(reference: dict, candidate: dict, context: str):
-    for field in ("y_true", "y_pred", "subject_groups", "records", "samples"):
-        if candidate[field].shape != candidate["y_true"].shape or reference[field].shape != reference["y_true"].shape:
-            raise ValueError(f"Invalid {field} shape: {context}")
-    for field in ("records", "samples"):
-        if not np.array_equal(reference[field], candidate[field]):
-            raise ValueError(f"Beat identities are not aligned ({field}): {context}")
-    if not np.array_equal(reference["y_true"], candidate["y_true"]):
-        raise ValueError(f"Targets are not aligned: {context}")
-    if not np.array_equal(reference["subject_groups"], candidate["subject_groups"]):
-        raise ValueError(f"Patient groups are not aligned: {context}")
+    verify_prediction_alignment(reference, candidate, context)
 
 
 def main():

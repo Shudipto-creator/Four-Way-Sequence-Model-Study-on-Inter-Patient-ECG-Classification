@@ -6,11 +6,13 @@
 - Sampling rate: 360 Hz.
 - Signals: two channels per recording; lead is selected by name, MLII.
 - Unit of annotation: beat annotation sample and symbol.
-- Task labels: five AAMI superclasses N, S, V, F, Q.
+- Source annotation labels: five AAMI superclasses N, S, V, F, Q.
+- Primary task labels: N, S, V, F only. Q remains in the processed source index and support report but is excluded from primary fitting and evaluation because it has inadequate support.
 - Exclusions and record lists: configs/base.yaml.
 - Data license and access terms: follow the current PhysioNet terms and citation requirements.
 - Known subject detail: 48 recordings from 47 subjects, with 201 and 202 from the same subject.
 - Primary protocol: strict subject split. Sensitivity protocol: canonical record split.
+- Strict-subject class support must be recomputed from the exact downloaded files and recorded at G1. Previously reviewed Q support was 4 train, 4 validation, 7 test.
 
 ## PTB XL
 - Provider: PhysioNet.
