@@ -80,6 +80,138 @@ def validate_g1_data_approval(
     return approval
 
 
+G4_TIER_WINDOWS = {
+    "A": (0.8, 3.0, 6.0, 12.0),
+    "B": (0.8, 3.0, 12.0),
+    "C": (0.8, 6.0),
+}
+REGISTERED_MODEL_FAMILIES = ("bilstm", "transformer", "mamba", "hybrid")
+
+
+def _require_finite_positive(value, description: str) -> float:
+    numeric = float(value)
+    if not np.isfinite(numeric) or numeric <= 0:
+        raise RuntimeError(f"{description} must be finite and positive.")
+    return numeric
+
+
+def validate_training_gate_approvals(
+    config_path: str | Path,
+    config: dict,
+    window_seconds: float,
+    purpose: str = "experiment",
+) -> dict:
+    """Validate current G2, G3 and G4 approvals before registered model training."""
+    if purpose not in {"experiment", "learning_rate_selection"}:
+        raise ValueError("purpose must be experiment or learning_rate_selection")
+
+    results_root = Path(config["paths"]["results"])
+    gate_paths = {
+        "G2": results_root / "metadata" / "parameter_match.json",
+        "G3": results_root / "gates" / "G3_single_batch_overfit.json",
+        "G4": results_root / "gates" / "G4_compute_budget.json",
+    }
+    current_commit = get_git_commit()
+    current_config_hash = sha256_file(config_path)
+    reports = {}
+    for name, path in gate_paths.items():
+        if not path.is_file():
+            raise FileNotFoundError(
+                f"{name} approval is missing: {path}. Complete the preceding gate first."
+            )
+        report = json.loads(path.read_text(encoding="utf-8"))
+        if report.get("git_commit") != current_commit:
+            raise RuntimeError(f"{name} approval belongs to a different source revision.")
+        if report.get("config_sha256") != current_config_hash:
+            raise RuntimeError(f"{name} approval belongs to a different base configuration.")
+        reports[name] = report
+
+    g2, g3, g4 = reports["G2"], reports["G3"], reports["G4"]
+    if g2.get("status") != "PASS":
+        raise RuntimeError("G2 parameter matching has not passed.")
+    counts = g2.get("counts", {})
+    if set(counts) != set(REGISTERED_MODEL_FAMILIES):
+        raise RuntimeError("G2 does not contain all four registered model families.")
+    tolerance = float(config["model"]["parameter_match_tolerance"])
+    spread = float(g2.get("relative_spread", float("nan")))
+    if not np.isfinite(spread) or spread < 0 or spread > tolerance:
+        raise RuntimeError("G2 parameter spread is invalid or outside the registered tolerance.")
+    if g2.get("within_target_tolerance") is not True:
+        raise RuntimeError("G2 did not explicitly record a pass within the target tolerance.")
+
+    if g3.get("status") != "PASS":
+        raise RuntimeError("G3 single batch overfit has not passed.")
+    g3_models = g3.get("models", {})
+    if set(g3_models) != set(REGISTERED_MODEL_FAMILIES):
+        raise RuntimeError("G3 does not contain all four registered model families.")
+    failed_g3 = [
+        name for name in REGISTERED_MODEL_FAMILIES
+        if g3_models[name].get("status") != "PASS"
+    ]
+    if failed_g3:
+        raise RuntimeError(f"G3 has non-passing model checks: {failed_g3}")
+    if (
+        g3.get("sample_count") != 64
+        or tuple(g3.get("primary_classes", ())) != ("N", "S", "V", "F")
+    ):
+        raise RuntimeError("G3 evidence does not match the registered 64 sample, four class gate.")
+
+    if g4.get("status") != "approved_after_measured_budget_review":
+        raise RuntimeError("G4 compute budget has not been explicitly approved.")
+    if g4.get("test_records_touched") is not False:
+        raise RuntimeError("G4 must not inspect test records.")
+    tier = str(g4.get("approved_tier", ""))
+    if tier not in G4_TIER_WINDOWS:
+        raise RuntimeError(f"G4 has an unknown or unapproved compute tier: {tier!r}.")
+    approved_windows = G4_TIER_WINDOWS[tier]
+    recorded_windows = tuple(
+        float(value)
+        for value in g4.get("tier_estimate", {}).get("selected_windows_seconds", ())
+    )
+    if recorded_windows != approved_windows:
+        raise RuntimeError("G4 selected window list does not match its approved tier.")
+    g4_models = g4.get("models", {})
+    if set(g4_models) != set(REGISTERED_MODEL_FAMILIES):
+        raise RuntimeError("G4 lacks the required 3 second measurement for all four models.")
+
+    def check_measurement(name: str, measurement: dict, context: str) -> None:
+        if measurement.get("status") != "completed":
+            raise RuntimeError(f"G4 {context} is not completed for {name}.")
+        _require_finite_positive(
+            measurement.get("epoch_time_s"), f"G4 {context} epoch time for {name}"
+        )
+        _require_finite_positive(
+            measurement.get("peak_allocated_mb"), f"G4 {context} peak memory for {name}"
+        )
+
+    for name in REGISTERED_MODEL_FAMILIES:
+        check_measurement(name, g4_models[name], "3 second baseline")
+
+    if purpose == "learning_rate_selection":
+        registered_window = float(
+            config["training"].get("learning_rate_selection_window_seconds", 3.0)
+        )
+        if not np.isclose(float(window_seconds), registered_window):
+            raise RuntimeError("Learning rate selection must use its registered validation window.")
+        return reports
+
+    requested_window = float(window_seconds)
+    if not any(np.isclose(requested_window, value) for value in approved_windows):
+        raise RuntimeError(
+            f"Window {requested_window:g}s is not part of approved G4 tier {tier}."
+        )
+    window_measurements = g4.get("window_measurements", {})
+    if set(window_measurements) != set(REGISTERED_MODEL_FAMILIES):
+        raise RuntimeError("G4 per window measurements are incomplete.")
+    for name in REGISTERED_MODEL_FAMILIES:
+        rows = window_measurements[name]
+        key = str(float(requested_window))
+        if key not in rows:
+            raise RuntimeError(f"G4 has no {requested_window:g}s measurement for {name}.")
+        check_measurement(name, rows[key], f"{requested_window:g}s")
+    return reports
+
+
 def run_mitbih_condition(
     config_path: str | Path, model_name: str, window_seconds: float,
     seed: int, variant: str = "full", override_path: str | Path | None = None,
@@ -103,6 +235,9 @@ def run_mitbih_condition(
             f"Missing {index_path}. Run scripts/preprocess.py with protocol {protocol} first."
         )
     validate_g1_data_approval(config_path, config, index_path)
+    validate_training_gate_approvals(
+        config_path, config, window_seconds, purpose="experiment"
+    )
 
     parameter_models = {
         name: build_model(name, config, num_classes=len(primary_classes))
@@ -135,10 +270,6 @@ def run_mitbih_condition(
     )
     val_ds = MITBIHWindowDataset(
         index_path, signal_dir, "validation", window_seconds, data_cfg["sampling_rate"],
-        include_classes=primary_classes,
-    )
-    test_ds = MITBIHWindowDataset(
-        index_path, signal_dir, "test", window_seconds, data_cfg["sampling_rate"],
         include_classes=primary_classes,
     )
     train_cfg = config["training"]
@@ -250,6 +381,12 @@ def run_mitbih_condition(
         "mamba_impl": effective_mamba_impl,
         "checkpoint": str(checkpoint_path), "history": str(history_path),
     })
+    # The test set is materialized only after validation has selected the checkpoint.
+    test_ds = MITBIHWindowDataset(
+        index_path, signal_dir, "test", window_seconds, data_cfg["sampling_rate"],
+        include_classes=primary_classes,
+    )
+    test_loader = DataLoader(test_ds, batch_size=batch_size, shuffle=False)
     metrics, outputs = evaluate_classifier(model, test_loader, trainer.device)
     save_predictions(Path(results_dir) / "preds" / f"{run_id}.npz", outputs)
     patch = int(model_cfg.get("patch_size", 8))

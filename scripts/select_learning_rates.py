@@ -7,6 +7,11 @@ import math
 from torch.utils.data import DataLoader
 from ecgstudy.data.datasets import EpochCappedSampler, MITBIHWindowDataset
 from ecgstudy.data.splits import load_validation_records, resolve_mitbih_splits
+from ecgstudy.experiment import (
+    REGISTERED_MODEL_FAMILIES,
+    validate_g1_data_approval,
+    validate_training_gate_approvals,
+)
 from ecgstudy.models.factory import build_model
 from ecgstudy.train import Trainer, inverse_frequency_weights
 from ecgstudy.utils import (
@@ -22,13 +27,35 @@ def main():
     args = parser.parse_args()
     config = load_yaml(args.config)
     data = config["data"]["mitbih"]
+    primary_classes = tuple(data["primary_classes"])
+    if primary_classes != ("N", "S", "V", "F"):
+        raise ValueError("Learning rate selection requires the registered N/S/V/F task.")
+    if tuple(args.models) != REGISTERED_MODEL_FAMILIES:
+        raise ValueError(
+            "Learning rate selection must evaluate all four registered model families "
+            "in the registered order."
+        )
+    train_cfg = config["training"]
+    max_epochs = int(train_cfg["max_epochs"])
+    epochs = max_epochs if args.epochs is None else int(args.epochs)
+    if epochs != max_epochs:
+        raise ValueError(
+            "Registered learning rate selection must use the configured maximum epoch budget."
+        )
+    if epochs < 1:
+        raise ValueError("Learning rate selection epochs must be positive.")
     split = resolve_mitbih_splits(
         config.get("protocol", "strict_subject"),
         load_validation_records(data["validation_records_file"]),
     )
     index_path = Path(config["paths"]["processed_data"]) / f"mitbih_index_{split.protocol}.csv"
     signal_dir = Path(config["paths"]["processed_data"]) / "signals"
-    primary_classes = tuple(data["primary_classes"])
+    validate_g1_data_approval(args.config, config, index_path)
+    validate_training_gate_approvals(
+        args.config, config,
+        float(train_cfg.get("learning_rate_selection_window_seconds", 3.0)),
+        purpose="learning_rate_selection",
+    )
     train_ds = MITBIHWindowDataset(
         index_path, signal_dir, "train", 3.0, data["sampling_rate"],
         include_classes=primary_classes,
@@ -39,9 +66,12 @@ def main():
     )
     train_cfg = config["training"]
     batch = int(train_cfg.get("micro_batch_size", 32))
+    selection_seed = int(train_cfg.get("learning_rate_selection_seed", 0))
     train_loader = DataLoader(
         train_ds, batch_size=batch,
-        sampler=EpochCappedSampler(train_ds, int(data["epoch_cap_n"]), seed=0),
+        sampler=EpochCappedSampler(
+            train_ds, int(data["epoch_cap_n"]), seed=selection_seed
+        ),
     )
     val_loader = DataLoader(val_ds, batch_size=batch, shuffle=False)
     weights = inverse_frequency_weights(
@@ -49,14 +79,23 @@ def main():
         float(train_cfg["class_weight_clip"]),
         normal_cap=int(data["epoch_cap_n"]),
     )
-    epochs = args.epochs or int(train_cfg["max_epochs"])
+    learning_rate_grid = [float(value) for value in train_cfg["learning_rate_grid"]]
+    if (
+        len(learning_rate_grid) < 2
+        or len(learning_rate_grid) != len(set(learning_rate_grid))
+        or any(not math.isfinite(value) or value <= 0 for value in learning_rate_grid)
+    ):
+        raise ValueError(
+            "The registered learning rate grid must contain unique positive finite values."
+        )
     output = {
         "selected_at_utc": utc_timestamp(), "git_commit": get_git_commit(),
         "protocol": split.protocol, "validation_records": list(split.validation_records),
         "config_path": str(args.config), "config_sha256": sha256_file(args.config),
-        "window_seconds": 3.0, "seed": 0, "epochs_requested": epochs,
+        "window_seconds": float(train_cfg.get("learning_rate_selection_window_seconds", 3.0)),
+        "seed": selection_seed, "epochs_requested": epochs,
         "primary_classes": list(primary_classes),
-        "learning_rate_grid": [float(value) for value in train_cfg["learning_rate_grid"]],
+        "learning_rate_grid": learning_rate_grid,
         "models": {}, "hardware": get_hardware_info(),
         "selection_rule": "highest validation macro F1 over N,S,V,F; ties prefer lower LR",
     }
@@ -64,8 +103,10 @@ def main():
         best = None
         trials = []
         for learning_rate in train_cfg["learning_rate_grid"]:
-            set_seed(0)
-            model = build_model(model_name, config)
+            set_seed(selection_seed)
+            model = build_model(
+                model_name, config, num_classes=len(primary_classes)
+            )
             if (
                 model_name in {"mamba", "hybrid"}
                 and model.mamba_impl == "fallback"
