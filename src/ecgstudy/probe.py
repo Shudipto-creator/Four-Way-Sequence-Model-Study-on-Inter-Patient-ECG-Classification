@@ -145,3 +145,67 @@ def bootstrap_accuracy_interval_multiway(
     alpha = 1.0 - confidence
     low, high = np.quantile(scores, [alpha / 2.0, 1.0 - alpha / 2.0])
     return float(low), float(high)
+
+
+PROBE_SEQUENCE_ID_FIELDS = (
+    "y_true",
+    "subject_groups",
+    "key_subject_groups",
+    "filler_subject_groups",
+    "key_records",
+    "key_samples",
+    "filler_records",
+    "filler_samples",
+)
+
+
+def verify_probe_sequence_alignment(
+    reference: dict, candidate: dict, context: str = ""
+) -> None:
+    """Require exact KEY and filler annotation identity before paired probe inference.
+
+    Prediction arrays are intentionally excluded so different models can be compared.
+    """
+    for bundle_name, bundle in (("reference", reference), ("candidate", candidate)):
+        missing = set(PROBE_SEQUENCE_ID_FIELDS) - set(bundle)
+        if missing:
+            raise KeyError(
+                f"{bundle_name} probe predictions are missing sequence identity fields: "
+                f"{sorted(missing)}"
+            )
+        y_true = np.asarray(bundle["y_true"])
+        if y_true.ndim != 1:
+            raise ValueError(f"{bundle_name} y_true must be one-dimensional: {context}")
+        n_examples = len(y_true)
+        for field in (
+            "subject_groups",
+            "key_subject_groups",
+            "filler_subject_groups",
+            "key_records",
+            "key_samples",
+        ):
+            values = np.asarray(bundle[field])
+            if values.ndim != 1 or values.shape != (n_examples,):
+                raise ValueError(
+                    f"Invalid {bundle_name} {field} shape for probe sequence alignment: {context}"
+                )
+        filler_records = np.asarray(bundle["filler_records"])
+        filler_samples = np.asarray(bundle["filler_samples"])
+        if (
+            filler_records.ndim != 2
+            or filler_samples.ndim != 2
+            or filler_records.shape != filler_samples.shape
+            or filler_records.shape[0] != n_examples
+            or filler_records.shape[1] == 0
+        ):
+            raise ValueError(
+                f"Invalid {bundle_name} filler annotation identity shapes: {context}"
+            )
+
+    for field in PROBE_SEQUENCE_ID_FIELDS:
+        if not np.array_equal(
+            np.asarray(reference[field]), np.asarray(candidate[field])
+        ):
+            raise ValueError(
+                f"Probe sequences are not aligned for {context}: {field}"
+            )

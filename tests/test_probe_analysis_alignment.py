@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from scripts.analyze_probe import verify_same_sequences
+from ecgstudy.probe import verify_probe_sequence_alignment as verify_same_sequences
 
 
 def example():

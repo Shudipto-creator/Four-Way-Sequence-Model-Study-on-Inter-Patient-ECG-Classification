@@ -7,6 +7,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from ecgstudy.probe import verify_probe_sequence_alignment
 from ecgstudy.stats import (
     bootstrap_seed_averaged_accuracy_multiway,
     cluster_bootstrap_seed_averaged_paired_accuracy_multiway,
@@ -41,16 +42,6 @@ def load_prediction(row: pd.Series) -> dict:
         if missing:
             raise ValueError(f"{path} lacks arrays: {sorted(missing)}")
         return {name: archive[name].copy() for name in required}
-
-
-def verify_same_sequences(reference: dict, candidate: dict, context: str) -> None:
-    for field in (
-        "y_true", "subject_groups", "key_subject_groups",
-        "filler_subject_groups", "key_records", "key_samples",
-        "filler_records", "filler_samples",
-    ):
-        if not np.array_equal(reference[field], candidate[field]):
-            raise ValueError(f"Probe sequences are not aligned for {context}: {field}")
 
 
 def main():
@@ -126,7 +117,7 @@ def main():
             for run_seed in matched:
                 output_a = cache[(protocol, int(distance), run_seed, family_a, variant_a)]
                 output_b = cache[(protocol, int(distance), run_seed, family_b, variant_b)]
-                verify_same_sequences(
+                verify_probe_sequence_alignment(
                     anchor, output_a,
                     f"{protocol}, distance={distance}, {family_a}/{variant_a}, seed={run_seed}",
                 )
