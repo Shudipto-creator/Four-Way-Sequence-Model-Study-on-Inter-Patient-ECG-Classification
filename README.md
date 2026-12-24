@@ -2,7 +2,7 @@
 
 A reproducible research study comparing **BiLSTM, Transformer, Mamba, and a gated Mamba-attention hybrid** for ECG arrhythmia classification. It evaluates ECG context length, computational scaling, long-range recall, and a specific gated hybrid design under matched data and evaluation protocols.
 
-> **Research integrity status (16 December 2026):** GitHub Actions passed on code revision `9de8e9bf`. The run installed the project, compiled all source and scripts, checked the experiment shell runner, passed all 75 tests, verified the four model parameter spread at 7.12 percent (within the registered 10 percent target), completed the synthetic demo, and smoke tested reporting with no empirical data. This does not validate the PhysioNet data pipeline or CUDA training. No MIT-BIH or PTB-XL training run has been completed in this environment. There are no empirical model scores or performance claims. Results must come from actual runs and be stored in the machine-readable ledgers.
+> **Research integrity status (25 December 2026):** The research audit is in the draft branch `research/validity-audit`, not merged to `main`. The revised four-class task, prediction alignment checks, patient and seed inference, and 2026 literature audit are implemented in the branch. CI is still being checked on the revised branch. The previous G1 through G4 approvals and five-logit MIT-BIH artifacts are invalid for this revised protocol and must be regenerated. No final training has been launched. There are no new empirical scores. Do not treat the branch as publication-ready until its full CI, data gate, and remaining study design blockers pass.
 
 ## Research questions
 
@@ -33,8 +33,8 @@ Never mix rows from these protocols in one result table. The strict protocol is 
 - The MLII lead is selected by signal name, not channel index.
 - Per-record normalization is explicit and documented as a limitation.
 - Test data never selects hyperparameters, thresholds, checkpoints, or early stopping.
-- MIT-BIH primary metric is macro F1 over N, S, V, F. Q is reported separately and enters the five-class macro only when its support meets the registered threshold.
-- Paired model comparisons resample patient groups, not individual beats.
+- The source index retains all five AAMI annotation groups. The primary MIT-BIH task is explicitly four-class N, S, V, F. Q is excluded from model fitting, validation selection, and primary test scoring because its independent support is inadequate after paced-record exclusions. The four-class result is never described as five-class AAMI performance.
+- Paired model comparisons verify exact target beat identity by record and sample position, then resample patient groups rather than individual beats. A crossed patient and training-seed bootstrap is reported as a sensitivity analysis.
 - Each run stores its protocol, seed, config fingerprint, parameter count, device, and code revision.
 - Unrun experiments are reported as **not run**. No placeholder score is presented as evidence.
 
@@ -124,7 +124,7 @@ python scripts/make_figures.py --results results --config configs/base.yaml
 
 Tier A uses four context lengths and five seeds, with both PTB-XL resolutions. Tier B uses three context lengths and three seeds, with the 100 Hz PTB-XL condition. Tier C is a reduced MIT-BIH study with two context lengths and three seeds. Select the tier only after measured epoch time and memory use are entered in docs/decisions.md. Tier C is not equivalent to the complete registered study.
 
-The primary Colab entry point is [notebooks/run_on_colab.ipynb](notebooks/run_on_colab.ipynb), with an [Open in Google Colab link](https://colab.research.google.com/github/Shudipto-creator/Four-Way-Sequence-Model-Study-on-Inter-Patient-ECG-Classification/blob/main/notebooks/run_on_colab.ipynb). Run its cells manually in order. It pins the source revision, stores experiment data in Drive, verifies the real Mamba CUDA path, and keeps G1, G4 approval, and the full experiment launch disabled until you explicitly enable them. The separate [DeepSeek Harness setup guide](docs/colab_harness_setup.md) describes an optional local bridge and is not required to run the notebook.
+The primary Colab entry point is [notebooks/run_on_colab.ipynb](notebooks/run_on_colab.ipynb), with an [Open in Google Colab link for the audit branch](https://colab.research.google.com/github/Shudipto-creator/Four-Way-Sequence-Model-Study-on-Inter-Patient-ECG-Classification/blob/research/validity-audit/notebooks/run_on_colab.ipynb). Run its cells manually in order. It pins the source revision, stores experiment data in Drive, verifies the real Mamba CUDA path, and keeps G1, G4 approval, and the full experiment launch disabled until you explicitly enable them. The separate [DeepSeek Harness setup guide](docs/colab_harness_setup.md) describes an optional local bridge and is not required to run the notebook.
 
 ## Expected data
 
