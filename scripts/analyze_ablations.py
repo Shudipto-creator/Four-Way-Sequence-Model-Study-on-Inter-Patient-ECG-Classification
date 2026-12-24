@@ -7,7 +7,10 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from ecgstudy.stats import cluster_bootstrap_paired_macro_f1
+from ecgstudy.stats import (
+    cluster_bootstrap_paired_macro_f1,
+    verify_prediction_alignment,
+)
 from ecgstudy.utils import get_git_commit, utc_timestamp
 
 
@@ -24,7 +27,7 @@ def load_predictions(path: Path):
     if not path.is_file():
         raise FileNotFoundError(f"Missing saved predictions: {path}")
     with np.load(path, allow_pickle=False) as archive:
-        required = {"y_true", "y_pred", "subject_groups"}
+        required = {"y_true", "y_pred", "subject_groups", "records", "samples"}
         missing = required - set(archive.files)
         if missing:
             raise ValueError(f"{path} is missing arrays: {sorted(missing)}")
@@ -32,6 +35,8 @@ def load_predictions(path: Path):
             "y_true": archive["y_true"].astype(np.int64),
             "y_pred": archive["y_pred"].astype(np.int64),
             "subject_groups": archive["subject_groups"].astype(str),
+            "records": archive["records"].astype(np.int64),
+            "samples": archive["samples"].astype(np.int64),
         }
 
 
@@ -72,18 +77,10 @@ def main():
             ablation = load_predictions(
                 root / "preds" / f"{ablation_row['run_id']}.npz"
             )
-            if not np.array_equal(full["y_true"], ablation["y_true"]):
-                raise ValueError(
-                    f"Targets are not aligned for full versus {variant}, "
-                    f"{protocol}, {window}s, seed {seed}."
-                )
-            if not np.array_equal(
-                full["subject_groups"], ablation["subject_groups"]
-            ):
-                raise ValueError(
-                    f"Patient groups are not aligned for full versus {variant}, "
-                    f"{protocol}, {window}s, seed {seed}."
-                )
+            verify_prediction_alignment(
+                full, ablation,
+                f"{protocol}, {window}s, seed {seed}, full versus {variant}",
+            )
             bootstrap = cluster_bootstrap_paired_macro_f1(
                 full["y_true"],
                 full["y_pred"],

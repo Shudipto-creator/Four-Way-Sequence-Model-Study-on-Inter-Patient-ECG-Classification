@@ -299,6 +299,8 @@ def main():
             filler_subject_groups=result["filler_subject_groups"],
             key_records=result["key_records"],
             key_samples=result["key_samples"],
+            filler_records=result["filler_records"],
+            filler_samples=result["filler_samples"],
         )
         row = {
             "run_id": run_id,

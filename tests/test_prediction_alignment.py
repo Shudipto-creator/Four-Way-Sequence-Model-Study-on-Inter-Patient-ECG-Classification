@@ -35,3 +35,21 @@ def test_missing_prediction_rows_fail():
     b["y_pred"] = np.array([0])
     with pytest.raises(ValueError, match="y_pred shape"):
         verify_aligned(a, b, "missing prediction")
+
+
+
+def test_alignment_rejects_different_record_even_when_sample_matches():
+    a = example()
+    b = example()
+    b["records"] = np.asarray([102, 101])
+    with pytest.raises(ValueError, match="records"):
+        verify_aligned(a, b, "different record")
+
+
+def test_alignment_rejects_reordered_rows():
+    a = example()
+    b = example()
+    for field in ("y_true", "subject_groups", "records", "samples"):
+        b[field] = b[field][::-1]
+    with pytest.raises(ValueError):
+        verify_aligned(a, b, "reordered rows")

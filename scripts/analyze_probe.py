@@ -34,7 +34,8 @@ def load_prediction(row: pd.Series) -> dict:
     with np.load(path, allow_pickle=False) as archive:
         required = {
             "y_true", "y_pred", "subject_groups", "key_subject_groups",
-            "filler_subject_groups", "key_records", "key_samples"
+            "filler_subject_groups", "key_records", "key_samples",
+            "filler_records", "filler_samples",
         }
         missing = required - set(archive.files)
         if missing:
@@ -46,6 +47,7 @@ def verify_same_sequences(reference: dict, candidate: dict, context: str) -> Non
     for field in (
         "y_true", "subject_groups", "key_subject_groups",
         "filler_subject_groups", "key_records", "key_samples",
+        "filler_records", "filler_samples",
     ):
         if not np.array_equal(reference[field], candidate[field]):
             raise ValueError(f"Probe sequences are not aligned for {context}: {field}")

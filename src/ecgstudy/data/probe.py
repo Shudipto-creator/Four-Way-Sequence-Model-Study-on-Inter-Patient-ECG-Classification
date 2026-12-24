@@ -176,6 +176,12 @@ class RecallProbeDataset(Dataset):
             "key_sample": key_sample,
             "key_subject_group": key_subject,
             "filler_subject_group": filler_subject,
+            "filler_records": np.asarray(
+                [int(record) for record, _sample in filler_beats], dtype=np.int64
+            ),
+            "filler_samples": np.asarray(
+                [int(sample) for _record, sample in filler_beats], dtype=np.int64
+            ),
         }
         return x, y, metadata
 
