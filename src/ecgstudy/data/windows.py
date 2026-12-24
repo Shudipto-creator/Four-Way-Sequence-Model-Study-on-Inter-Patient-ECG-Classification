@@ -131,6 +131,18 @@ def preprocess_mitbih(
     frame = frame.sort_values(["record", "sample"], kind="stable").reset_index(drop=True)
     index_path = out_root / f"mitbih_index_{split.protocol}.csv"
     frame.to_csv(index_path, index=False)
+    split_index_files = {}
+    split_index_sha256 = {}
+    for split_name in ("train", "validation", "test"):
+        split_path = index_path.with_name(
+            f"{index_path.stem}_{split_name}{index_path.suffix}"
+        )
+        split_frame = frame.loc[frame["split"] == split_name].reset_index(drop=True)
+        if split_frame.empty:
+            raise RuntimeError(f"Processed {split_name} index is empty.")
+        split_frame.to_csv(split_path, index=False)
+        split_index_files[split_name] = split_path.name
+        split_index_sha256[split_name] = sha256_file(split_path)
     class_support = frame.groupby(["split", "label"]).size().unstack(fill_value=0)
     class_support = class_support.reindex(columns=AAMI_CLASSES, fill_value=0)
     manifest = {
@@ -141,6 +153,8 @@ def preprocess_mitbih(
         "record_metadata": record_metadata, "raw_file_sha256": raw_file_sha256,
         "class_support": class_support.to_dict(),
         "index_file": index_path.name,
+        "split_index_files": split_index_files,
+        "split_index_sha256": split_index_sha256,
     }
     (out_root / f"manifest_{split.protocol}.json").write_text(
         json.dumps(manifest, indent=2), encoding="utf-8"

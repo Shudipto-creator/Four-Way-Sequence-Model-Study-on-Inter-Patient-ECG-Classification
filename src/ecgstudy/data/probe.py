@@ -33,12 +33,25 @@ class RecallProbeDataset(Dataset):
             raise ValueError("split must be train, validation, or test")
         if distance_beats < 1 or examples_per_key < 1:
             raise ValueError("distance_beats and examples_per_key must be positive")
-        self.index = pd.read_csv(index_csv)
+        index_path = Path(index_csv)
+        split_path = index_path.with_name(
+            f"{index_path.stem}_{split}{index_path.suffix}"
+        )
+        if not split_path.is_file():
+            raise FileNotFoundError(
+                f"Split isolated probe index is missing: {split_path}. "
+                "Rerun scripts/preprocess.py."
+            )
+        self.index = pd.read_csv(split_path)
         required = {"record", "sample", "label", "split", "subject_group"}
         missing = required - set(self.index.columns)
         if missing:
             raise ValueError(f"Index CSV lacks fields: {sorted(missing)}")
-        self.index = self.index.loc[self.index["split"] == split].reset_index(drop=True)
+        if set(self.index["split"].astype(str)) != {split}:
+            raise ValueError(
+                f"Probe index {split_path} contains rows outside {split!r}."
+            )
+        self.index = self.index.reset_index(drop=True)
         if self.index.empty:
             raise ValueError(f"No indexed beats exist for split {split!r}")
         self.record_to_subject = (

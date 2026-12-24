@@ -61,6 +61,24 @@ def validate_g1_data_approval(
                 "Preprocess MIT-BIH and complete human review before training."
             )
     approval = json.loads(approval_path.read_text(encoding="utf-8"))
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    split_index_files = approval.get("split_index_files", {})
+    split_index_hashes = approval.get("split_index_sha256", {})
+    for split_name in ("train", "validation", "test"):
+        split_path = Path(index_path).with_name(
+            f"{Path(index_path).stem}_{split_name}{Path(index_path).suffix}"
+        )
+        approved_hash = split_index_hashes.get(split_name)
+        if (
+            not split_path.is_file()
+            or split_index_files.get(split_name) != split_path.name
+            or not approved_hash
+            or approved_hash != sha256_file(split_path)
+            or manifest.get("split_index_sha256", {}).get(split_name) != approved_hash
+        ):
+            raise RuntimeError(
+                f"G1 split isolated index for {split_name} is missing or stale."
+            )
     checks = {
         "status": approval.get("status") == "approved_after_data_review",
         "source revision": approval.get("git_commit") == get_git_commit(),
@@ -387,7 +405,9 @@ def run_mitbih_condition(
         include_classes=primary_classes,
     )
     test_loader = DataLoader(test_ds, batch_size=batch_size, shuffle=False)
-    metrics, outputs = evaluate_classifier(\n        model, test_loader, trainer.device, require_beat_identity=True\n    )
+    metrics, outputs = evaluate_classifier(
+        model, test_loader, trainer.device, require_beat_identity=True
+    )
     save_predictions(Path(results_dir) / "preds" / f"{run_id}.npz", outputs)
     patch = int(model_cfg.get("patch_size", 8))
     length_samples = int(round(window_seconds * data_cfg["sampling_rate"]))

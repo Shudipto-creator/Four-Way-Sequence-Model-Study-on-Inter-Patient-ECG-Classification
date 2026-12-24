@@ -35,7 +35,12 @@ def make_probe_fixture(tmp_path):
                 })
             np.save(signal_dir / f"{record:03d}.npy", signal)
     index = tmp_path / "index.csv"
-    pd.DataFrame(rows).to_csv(index, index=False)
+    frame = pd.DataFrame(rows)
+    frame.to_csv(index, index=False)
+    for split_name in ("train", "validation", "test"):
+        frame.loc[frame["split"] == split_name].reset_index(drop=True).to_csv(
+            index.with_name(f"index_{split_name}.csv"), index=False
+        )
     return index, signal_dir
 
 

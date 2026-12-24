@@ -105,6 +105,42 @@ def main():
     if frame.duplicated(["record", "sample"]).any():
         raise ValueError("Duplicate record and annotation sample pairs were found.")
 
+    split_index_files = manifest.get("split_index_files", {})
+    split_index_hashes = manifest.get("split_index_sha256", {})
+    reviewed_split_index_hashes = {}
+    for split_name in ("train", "validation", "test"):
+        split_path = index_path.with_name(
+            f"{index_path.stem}_{split_name}{index_path.suffix}"
+        )
+        if (
+            not split_path.is_file()
+            or split_index_files.get(split_name) != split_path.name
+            or not split_index_hashes.get(split_name)
+        ):
+            raise ValueError(
+                f"Manifest or split isolated index is missing for {split_name}. "
+                "Rerun preprocessing before G1 review."
+            )
+        split_frame = pd.read_csv(split_path)
+        expected_frame = frame.loc[frame["split"] == split_name].reset_index(drop=True)
+        try:
+            pd.testing.assert_frame_equal(
+                split_frame.reset_index(drop=True),
+                expected_frame,
+                check_dtype=False,
+                check_like=False,
+            )
+        except AssertionError as exc:
+            raise ValueError(
+                f"Split isolated {split_name} index does not exactly match the full index."
+            ) from exc
+        digest = sha256_file(split_path)
+        if digest != split_index_hashes[split_name]:
+            raise ValueError(
+                f"Split isolated {split_name} index hash differs from the manifest."
+            )
+        reviewed_split_index_hashes[split_name] = digest
+
     expected_split = {}
     for name, records in (
         ("train", expected.train_records),
@@ -221,6 +257,8 @@ def main():
         "protocol": protocol,
         "index_file": str(index_path),
         "index_sha256": sha256_file(index_path),
+        "split_index_files": split_index_files,
+        "split_index_sha256": reviewed_split_index_hashes,
         "manifest_file": str(manifest_path),
         "manifest_sha256": sha256_file(manifest_path),
         "records": {

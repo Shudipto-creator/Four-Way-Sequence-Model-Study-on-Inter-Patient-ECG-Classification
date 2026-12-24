@@ -18,12 +18,24 @@ class MITBIHWindowDataset(Dataset):
         window_seconds: float, sampling_rate: int = 360,
         include_classes: tuple[str, ...] | list[str] | None = None,
     ):
-        frame = pd.read_csv(index_csv)
+        index_path = Path(index_csv)
+        split_path = index_path.with_name(
+            f"{index_path.stem}_{split}{index_path.suffix}"
+        )
+        if not split_path.is_file():
+            raise FileNotFoundError(
+                f"Split isolated index is missing: {split_path}. "
+                "Rerun scripts/preprocess.py to create train, validation, and test indexes."
+            )
+        split_frame = pd.read_csv(split_path)
         required = {"record", "sample", "label", "split", "subject_group"}
-        missing = required - set(frame.columns)
+        missing = required - set(split_frame.columns)
         if missing:
             raise ValueError(f"Index is missing columns: {sorted(missing)}")
-        split_frame = frame.loc[frame["split"] == split].copy()
+        if set(split_frame["split"].astype(str)) != {split}:
+            raise ValueError(
+                f"Split isolated index {split_path} contains rows outside {split!r}."
+            )
         if split_frame.empty:
             raise ValueError(f"No indexed beats for split {split!r}")
         unknown = set(split_frame["label"]) - set(LABEL_TO_ID)

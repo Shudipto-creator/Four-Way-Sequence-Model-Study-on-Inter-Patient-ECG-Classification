@@ -84,6 +84,17 @@ def main():
         raise RuntimeError("Processed index changed after G1 approval. Re-review G1.")
     if sha256_file(manifest_path) != g1.get("manifest_sha256"):
         raise RuntimeError("Preprocessing manifest changed after G1 approval. Re-review G1.")
+    for split_name in ("train", "validation"):
+        split_path = index_path.with_name(
+            f"{index_path.stem}_{split_name}{index_path.suffix}"
+        )
+        if (
+            not split_path.is_file()
+            or g1.get("split_index_sha256", {}).get(split_name) != sha256_file(split_path)
+        ):
+            raise RuntimeError(
+                f"G1 {split_name} split isolated index is missing or stale."
+            )
 
     micro_batch = int(train_cfg.get("micro_batch_size", 32))
     effective_batch = int(train_cfg.get("effective_batch_size", 128))
@@ -116,13 +127,10 @@ def main():
         "primary_classes": list(primary_classes),
         "excluded_class_support_by_split": {
             split_name: {
-                label: int(count)
-                for label, count in MITBIHWindowDataset(
-                    index_path, processed_root / "signals", split_name, 3.0,
-                    int(data_cfg["sampling_rate"]), include_classes=primary_classes,
-                ).excluded_class_support.items()
+                label: int(counts.get(split_name, 0))
+                for label, counts in g1.get("excluded_class_support", {}).items()
             }
-            for split_name in ("train", "validation", "test")
+            for split_name in ("train", "validation")
         },
         "windows_seconds": windows,
         "seed": args.seed,

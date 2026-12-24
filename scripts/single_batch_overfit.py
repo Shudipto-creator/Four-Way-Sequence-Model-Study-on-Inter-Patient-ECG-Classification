@@ -134,6 +134,17 @@ def main():
         raise RuntimeError("Processed index changed after G1 approval. Re-review G1.")
     if g1.get("manifest_sha256") != sha256_file(manifest_path):
         raise RuntimeError("Preprocessing manifest changed after G1 approval. Re-review G1.")
+    for split_name in ("train", "validation", "test"):
+        split_path = index_path.with_name(
+            f"{index_path.stem}_{split_name}{index_path.suffix}"
+        )
+        if (
+            not split_path.is_file()
+            or g1.get("split_index_sha256", {}).get(split_name) != sha256_file(split_path)
+        ):
+            raise RuntimeError(
+                f"G1 {split_name} split isolated index is missing or stale."
+            )
     if set(g2.get("counts", {})) != set(REGISTERED_MODELS):
         raise RuntimeError("G2 report does not contain all four registered model families.")
     full_dataset = MITBIHWindowDataset(

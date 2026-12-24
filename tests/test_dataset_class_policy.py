@@ -20,7 +20,9 @@ def make_index(tmp_path):
             "subject_group": "subject_100",
         })
     path = tmp_path / "index.csv"
-    pd.DataFrame(rows).to_csv(path, index=False)
+    frame = pd.DataFrame(rows)
+    frame.to_csv(path, index=False)
+    frame.to_csv(tmp_path / "index_train.csv", index=False)
     return path, signal_dir
 
 
