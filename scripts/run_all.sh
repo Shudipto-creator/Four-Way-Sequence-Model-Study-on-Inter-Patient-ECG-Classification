@@ -141,9 +141,13 @@ for WINDOW in "${WINDOWS[@]}"; do
   for MODEL in bilstm transformer mamba hybrid; do
     for SEED in "${SEEDS[@]}"; do
       RUN_ID="mitbih_${MODEL}_${WINDOW}s_seed${SEED}_${PROTOCOL}_full"
-      if [[ -f "$RESULTS_ROOT/runs.csv" ]] && grep -Fq "$RUN_ID," "$RESULTS_ROOT/runs.csv"; then
-        echo "Skipping completed run $RUN_ID"
+      RESUME_STATUS="$(python scripts/check_run_resume.py --config "$CONFIG" --results "$RESULTS_ROOT" --run-id "$RUN_ID")"
+      if [[ "$RESUME_STATUS" == "complete" ]]; then
+        echo "Skipping verified completed run $RUN_ID"
         continue
+      elif [[ "$RESUME_STATUS" != "new" ]]; then
+        echo "Unexpected resume status for $RUN_ID: $RESUME_STATUS"
+        exit 2
       fi
       python scripts/run_experiment.py --config "$CONFIG" --model "$MODEL" --window "$WINDOW" --seed "$SEED"
     done
