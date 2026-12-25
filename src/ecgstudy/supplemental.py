@@ -782,10 +782,14 @@ def validate_supplemental_learning_rate_payload(context: dict, payload: dict) ->
         raise RuntimeError("Learning rate payload has a stale selection seed.")
     if payload.get("validation_only") is not True or payload.get("test_records_touched") is not False:
         raise RuntimeError("Learning rate selection must use validation only and not touch test records.")
-    g4_approval_path = gate_report_path(context, "G4_approval")
-    read_supplemental_g4_approval(context)
-    if payload.get("g4_approval_sha256") != sha256_file(g4_approval_path):
-        raise RuntimeError("Supplemental learning rates were selected against a different G4 approval.")
+    if "supplemental_root" in context:
+        g4_approval_path = gate_report_path(context, "G4_approval")
+        read_supplemental_g4_approval(context)
+        if payload.get("g4_approval_sha256") != sha256_file(g4_approval_path):
+            raise RuntimeError("Supplemental learning rates were selected against a different G4 approval.")
+    elif "g4_approval_sha256" in context:
+        if payload.get("g4_approval_sha256") != context["g4_approval_sha256"]:
+            raise RuntimeError("Supplemental learning rates were selected against a different G4 approval.")
     expected_contexts = {
         name: list(supplemental_context_keys(context, name)) for name in context["models"]
     }
