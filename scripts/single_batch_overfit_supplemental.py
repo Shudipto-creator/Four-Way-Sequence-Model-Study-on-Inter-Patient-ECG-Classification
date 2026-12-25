@@ -38,7 +38,7 @@ def main() -> None:
     context = load_supplemental_context(
         args.config, args.supplemental_config, require_g1=True, require_rr=True
     )
-    read_supplemental_gate(context, "G2_capacity")
+    read_supplemental_gate(context, "G2_capacity", expected_status="PASS")
     supplemental_cfg = context["supplemental_config"]
     g3_cfg = supplemental_cfg["g3"]
     samples_per_class = int(g3_cfg["samples_per_class"])

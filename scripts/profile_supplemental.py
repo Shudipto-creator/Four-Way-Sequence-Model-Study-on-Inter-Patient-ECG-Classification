@@ -17,6 +17,7 @@ from ecgstudy.supplemental import (
     load_supplemental_context,
     read_supplemental_gate,
     read_supplemental_g4_approval,
+    read_supplemental_g4_approval,
     supplemental_context_keys,
     supplemental_reference_window,
     supplemental_root,
@@ -114,8 +115,8 @@ def main() -> None:
     context = load_supplemental_context(
         args.config, args.supplemental_config, require_g1=True, require_rr=True
     )
-    read_supplemental_gate(context, "G2_capacity")
-    read_supplemental_gate(context, "G3_overfit")
+    read_supplemental_gate(context, "G2_capacity", expected_status="PASS")
+    read_supplemental_gate(context, "G3_overfit", expected_status="PASS")
     read_supplemental_gate(
         context, "G4_approval",
         expected_status="approved_after_measured_budget_review",
@@ -158,7 +159,9 @@ def main() -> None:
                 )
 
             set_model = build_supplemental_model_for_context(context, model_name)
-            device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+            if not torch.cuda.is_available():
+                raise RuntimeError("Supplemental inference profiling requires the approved CUDA GPU.")
+            device = torch.device("cuda")
             checkpoint = torch.load(
                 checkpoint_path, map_location=device, weights_only=True
             )
