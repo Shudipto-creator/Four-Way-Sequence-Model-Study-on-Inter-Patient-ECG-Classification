@@ -22,21 +22,58 @@ from ecgstudy.utils import (
 )
 
 
-def load_prediction(path: Path):
+def load_prediction(path: Path, expected_count: int | None = None):
     if not path.is_file():
         raise FileNotFoundError(f"Missing prediction file for completed run: {path}")
+    required = {"y_true", "y_pred", "subject_groups", "records", "samples"}
     with np.load(path, allow_pickle=False) as archive:
-        required = {"y_true", "y_pred", "subject_groups", "records", "samples"}
         missing = required - set(archive.files)
         if missing:
             raise ValueError(f"{path} is missing prediction arrays: {sorted(missing)}")
-        return {
-            "y_true": archive["y_true"].astype(np.int64),
-            "y_pred": archive["y_pred"].astype(np.int64),
-            "subject_groups": archive["subject_groups"].astype(str),
-            "records": archive["records"].astype(np.int64),
-            "samples": archive["samples"].astype(np.int64),
-        }
+        raw = {key: np.asarray(archive[key]) for key in required}
+
+    target = raw["y_true"]
+    if target.ndim != 1:
+        raise ValueError(f"{path} y_true must be one dimensional.")
+    expected_shape = target.shape
+    for field in ("y_pred", "subject_groups", "records", "samples"):
+        if raw[field].ndim != 1 or raw[field].shape != expected_shape:
+            raise ValueError(
+                f"{path} prediction field {field!r} is not aligned with y_true."
+            )
+    for field in ("y_true", "y_pred", "records", "samples"):
+        if raw[field].dtype.kind not in "iu":
+            raise ValueError(f"{path} {field} must use an integer data type.")
+    if raw["subject_groups"].dtype.kind not in "US":
+        raise ValueError(f"{path} subject_groups must use a string data type.")
+    if expected_count is not None:
+        if (
+            isinstance(expected_count, bool)
+            or not isinstance(expected_count, int)
+            or expected_count < 1
+        ):
+            raise ValueError("Expected test example count must be a positive integer.")
+        if target.size != expected_count:
+            raise RuntimeError(
+                f"{path} contains {target.size} beat rows, expected {expected_count}."
+            )
+    if (
+        np.any(raw["y_true"] < 0)
+        or np.any(raw["y_true"] >= 4)
+        or np.any(raw["y_pred"] < 0)
+        or np.any(raw["y_pred"] >= 4)
+    ):
+        raise ValueError(f"{path} contains class IDs outside the registered four class task.")
+
+    bundle = {
+        "y_true": raw["y_true"].astype(np.int64, copy=False),
+        "y_pred": raw["y_pred"].astype(np.int64, copy=False),
+        "subject_groups": raw["subject_groups"].astype(str, copy=False),
+        "records": raw["records"].astype(np.int64, copy=False),
+        "samples": raw["samples"].astype(np.int64, copy=False),
+    }
+    verify_prediction_alignment(bundle, bundle, context=path.name)
+    return bundle
 
 
 def load_prediction_for_run(results_root: Path, row: pd.Series) -> dict:
@@ -62,13 +99,23 @@ def load_prediction_for_run(results_root: Path, row: pd.Series) -> dict:
                 f"Primary run metadata {field} mismatch for {run_id}."
             )
 
+    expected_count = metadata.get("test_examples")
+    if (
+        isinstance(expected_count, bool)
+        or not isinstance(expected_count, int)
+        or expected_count < 1
+    ):
+        raise RuntimeError(
+            f"Primary run metadata has an invalid expected test example count for {run_id}."
+        )
+
     prediction_path = results_root / "preds" / f"{run_id}.npz"
     expected_hash = metadata.get("predictions_sha256")
     if not isinstance(expected_hash, str) or sha256_file(prediction_path) != expected_hash:
         raise RuntimeError(
             f"Primary prediction archive hash mismatch or missing hash for {run_id}."
         )
-    return load_prediction(prediction_path)
+    return load_prediction(prediction_path, expected_count=expected_count)
 
 
 def verify_aligned(reference: dict, candidate: dict, context: str):

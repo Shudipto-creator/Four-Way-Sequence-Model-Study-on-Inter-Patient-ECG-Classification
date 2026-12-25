@@ -47,6 +47,7 @@ def make_primary_prediction_artifact(results_root: Path):
         "git_commit": "commit-a",
         "config_sha256": "config-a",
         "protocol": "strict_subject",
+        "test_examples": 4,
         "predictions_sha256": sha256_file(prediction_path),
     }
     metadata_path = metadata_dir / f"{run_id}.json"
@@ -117,4 +118,49 @@ def test_statistical_loader_rejects_missing_metadata(tmp_path):
         "protocol": "strict_subject",
     })
     with pytest.raises(FileNotFoundError, match="Missing run metadata"):
+        load_prediction_for_run(tmp_path, row)
+
+
+
+def test_statistical_loader_rejects_hash_valid_but_truncated_prediction_archive(tmp_path):
+    prediction_path, metadata_path, row = make_primary_prediction_artifact(tmp_path)
+    with np.load(prediction_path, allow_pickle=False) as archive:
+        truncated = {key: np.asarray(archive[key])[:3] for key in archive.files}
+    np.savez_compressed(prediction_path, **truncated)
+
+    metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+    metadata["predictions_sha256"] = sha256_file(prediction_path)
+    metadata_path.write_text(json.dumps(metadata), encoding="utf-8")
+
+    with pytest.raises(RuntimeError, match="contains 3 beat rows, expected 4"):
+        load_prediction_for_run(tmp_path, row)
+
+
+def test_statistical_loader_rejects_non_integer_beat_identities(tmp_path):
+    prediction_path, metadata_path, row = make_primary_prediction_artifact(tmp_path)
+    with np.load(prediction_path, allow_pickle=False) as archive:
+        values = {key: np.asarray(archive[key]) for key in archive.files}
+    values["samples"] = np.asarray([100.0, 200.5, 300.0, 400.0])
+    np.savez_compressed(prediction_path, **values)
+
+    metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+    metadata["predictions_sha256"] = sha256_file(prediction_path)
+    metadata_path.write_text(json.dumps(metadata), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="samples must use an integer data type"):
+        load_prediction_for_run(tmp_path, row)
+
+
+def test_statistical_loader_rejects_non_integer_prediction_labels(tmp_path):
+    prediction_path, metadata_path, row = make_primary_prediction_artifact(tmp_path)
+    with np.load(prediction_path, allow_pickle=False) as archive:
+        values = {key: np.asarray(archive[key]) for key in archive.files}
+    values["y_pred"] = values["y_pred"].astype(np.float32)
+    np.savez_compressed(prediction_path, **values)
+
+    metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+    metadata["predictions_sha256"] = sha256_file(prediction_path)
+    metadata_path.write_text(json.dumps(metadata), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="y_pred must use an integer data type"):
         load_prediction_for_run(tmp_path, row)
