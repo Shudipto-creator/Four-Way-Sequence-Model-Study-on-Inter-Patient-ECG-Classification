@@ -144,7 +144,7 @@ def test_supplemental_run_identifiers_keep_rr_only_context_independent():
     )
     assert _supplemental_run_id(
         "multiscale_cnn", 0.8, 2, "strict_subject"
-    ) == "supp_mitbih_multiscale_cnn_0.8s_seed2_strict_subject"
+    ) == "supplemental_multiscale_cnn_0.8s_seed2_strict_subject"
     assert _supplemental_run_id(
         "rr_only", 3.0, 2, "strict_subject"
-    ) == "supp_mitbih_rr_only_3s_seed2_strict_subject"
+    ) == "supplemental_rr_only_context_independent_seed2_strict_subject"

@@ -16,6 +16,7 @@ from ecgstudy.supplemental import (
     build_supplemental_model_for_context,
     load_supplemental_context,
     read_supplemental_gate,
+    read_supplemental_g4_approval,
     supplemental_context_keys,
     supplemental_reference_window,
     supplemental_root,

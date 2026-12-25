@@ -227,16 +227,13 @@ def test_supplemental_ledger_is_separate_from_primary_run_ledger():
     assert "RUN_COLUMNS" not in source
 
 
-from pathlib import Path
-from ecgstudy import supplemental
 
-
-def test_tier_c_includes_three_second_waveform_reference():
-    assert supplemental.SUPPLEMENTAL_TIER_WINDOWS["C"] == (0.8, 3.0, 6.0)
-
-
-def test_supplemental_matrix_runs_three_second_reference_in_tier_c():
+def test_supplemental_matrix_runs_the_a16_unique_condition_design():
     script = Path(__file__).resolve().parents[1] / "scripts" / "run_supplemental_matrix.sh"
     source = script.read_text(encoding="utf-8")
-    assert "WINDOWS=(0.8 3 6)" in source
-    assert 'python scripts/run_supplemental.py --config "$CONFIG" --model rr_only --window 3 --seed "$SEED"' in source
+    assert "WINDOWS=(0.8 3 6 12)" in source
+    assert "SEEDS=(0 1 2 3 4)" in source
+    assert "MODEL in multiscale_cnn multiscale_cnn_rr" in source
+    assert "--model rr_only" in source
+    assert "--supplemental-config" in source
+    assert "analyze_supplemental.py" in source

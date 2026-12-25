@@ -135,7 +135,7 @@ print("G4 approved tier, code revision, config, timing and GPU memory verified."
 PY
 
 
-python scripts/check_supplemental_gates.py --config "$CONFIG" --tier "$TIER"
+python scripts/check_supplemental_gates.py --config "$CONFIG" --supplemental-config "configs/supplemental.yaml"
 python scripts/select_learning_rates.py --config "$CONFIG"
 
 for WINDOW in "${WINDOWS[@]}"; do
@@ -209,7 +209,7 @@ fi
 if [[ "$TIER" != "C" ]]; then
   python scripts/run_registered_ablation_matrix.py --config "$CONFIG" --tier "$TIER" --seeds "${SEEDS[@]}"
 fi
-bash scripts/run_supplemental_matrix.sh "$CONFIG" "$TIER"
+bash scripts/run_supplemental_matrix.sh "$CONFIG" "configs/supplemental.yaml"
 python scripts/statistical_analysis.py --results "$RESULTS_ROOT"
 python scripts/analyze_ablations.py --results "$RESULTS_ROOT"
 python scripts/analyze_probe.py --results "$RESULTS_ROOT"
