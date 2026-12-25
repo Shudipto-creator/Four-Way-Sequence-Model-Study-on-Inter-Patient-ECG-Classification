@@ -411,3 +411,398 @@ def build_supplemental_loaders(
         "accumulation_steps": max(1, math.ceil(effective_batch / batch_size)),
         "class_weights": weights.tolist(),
     }
+
+
+
+def supplemental_root(base_config: dict) -> Path:
+    return Path(base_config["paths"]["results"]) / "supplemental"
+
+
+def gate_report_path(context: dict, gate_name: str) -> Path:
+    if gate_name not in {"G2_capacity", "G3_overfit", "G4_compute", "G4_approval", "G5_learning_rates"}:
+        raise ValueError(f"Unknown supplemental gate {gate_name!r}.")
+    return supplemental_root(context["base_config"]) / "gates" / f"{gate_name}.json"
+
+
+def load_supplemental_context(
+    base_config_path: str | Path = "configs/base.yaml",
+    supplemental_config_path: str | Path = "configs/supplemental.yaml",
+    require_g1: bool = True,
+    require_rr: bool = True,
+) -> dict:
+    """Load the separate supplemental protocol and bind it to G1 and RR artifacts."""
+    base_config_path = Path(base_config_path)
+    supplemental_config_path = Path(supplemental_config_path)
+    if not base_config_path.is_file() or not supplemental_config_path.is_file():
+        raise FileNotFoundError("Both base and supplemental YAML configurations must exist.")
+    base = load_yaml(base_config_path)
+    supplemental = load_yaml(supplemental_config_path)
+    protocol = str(base.get("protocol", "strict_subject"))
+    if protocol != "strict_subject" or supplemental.get("protocol") != protocol:
+        raise ValueError("Supplemental runs require matching strict_subject protocol settings.")
+    models = tuple(str(value) for value in supplemental.get("models", ()))
+    if models != SUPPLEMENTAL_MODEL_NAMES:
+        raise ValueError(
+            f"Supplemental config must list exactly all three models in order: {SUPPLEMENTAL_MODEL_NAMES}."
+        )
+    primary_classes = tuple(base["data"]["mitbih"]["primary_classes"])
+    if primary_classes != AAMI_MACRO_CLASSES:
+        raise ValueError("Supplemental controls require the registered N, S, V, F class order.")
+    windows = tuple(float(value) for value in supplemental.get("windows_seconds", ()))
+    if windows != SUPPLEMENTAL_WINDOWS:
+        raise ValueError(f"Supplemental waveform context list must be {SUPPLEMENTAL_WINDOWS}.")
+    seeds = tuple(int(value) for value in supplemental.get("seeds", ()))
+    if not seeds or len(seeds) != len(set(seeds)) or any(value < 0 for value in seeds):
+        raise ValueError("Supplemental seed list must be non empty, unique, and non negative.")
+    independent = tuple(str(value) for value in supplemental.get("context_independent_models", ()))
+    if independent != ("rr_only",):
+        raise ValueError("Only rr_only may be registered as context independent.")
+    reference_window = float(
+        supplemental.get("context_independent_reference_window_seconds", 0.0)
+    )
+    selection_window = float(supplemental.get("learning_rate_selection_window_seconds", -1.0))
+    if reference_window != selection_window or reference_window not in windows:
+        raise ValueError("RR only reference and learning rate selection windows must match a registered window.")
+    learning_rates = tuple(float(value) for value in supplemental.get("learning_rate_grid", ()))
+    if (
+        len(learning_rates) < 2
+        or len(learning_rates) != len(set(learning_rates))
+        or any(not np.isfinite(value) or value <= 0 for value in learning_rates)
+    ):
+        raise ValueError("Supplemental learning rate grid must contain unique positive finite values.")
+    selection_seed = int(supplemental.get("learning_rate_selection_seed", -1))
+    if selection_seed not in seeds:
+        raise ValueError("Supplemental learning rate selection seed must be in the registered seed set.")
+
+    context = {
+        "base_config_path": base_config_path,
+        "supplemental_config_path": supplemental_config_path,
+        "base_config": base,
+        "supplemental_config": supplemental,
+        "base_config_sha256": sha256_file(base_config_path),
+        "supplemental_config_sha256": sha256_file(supplemental_config_path),
+        "git_commit": get_git_commit(),
+        "protocol": protocol,
+        "models": models,
+        "windows_seconds": windows,
+        "seeds": seeds,
+        "primary_classes": primary_classes,
+        "context_independent_models": independent,
+        "context_independent_reference_window_seconds": reference_window,
+        "learning_rate_grid": learning_rates,
+        "learning_rate_selection_seed": selection_seed,
+        "results_root": Path(base["paths"]["results"]),
+        "supplemental_root": supplemental_root(base),
+    }
+    index_path = Path(base["paths"]["processed_data"]) / f"mitbih_index_{protocol}.csv"
+    if require_g1:
+        validate_g1_data_approval(base_config_path, base, index_path)
+        g1_path = Path(base["paths"]["results"]) / "gates" / "G1_data_approval.json"
+        if not g1_path.is_file():
+            raise FileNotFoundError(f"G1 approval is missing: {g1_path}")
+        context["g1_approval_path"] = g1_path
+        context["g1_approval_sha256"] = sha256_file(g1_path)
+    if require_rr:
+        rr_artifacts = validate_rr_feature_artifacts(base_config_path, base, index_path)
+        context["rr_artifacts"] = rr_artifacts
+        context["rr_feature_metadata_sha256"] = rr_artifacts["metadata_sha256"]
+    return context
+
+
+def supplemental_context_keys(context: dict, model_name: str) -> tuple[str, ...]:
+    if model_name not in context["models"]:
+        raise ValueError(f"Unknown supplemental model {model_name!r}.")
+    if model_name in context["context_independent_models"]:
+        return ("context_independent",)
+    return tuple(format(float(value), "g") for value in context["windows_seconds"])
+
+
+def supplemental_reference_window(context: dict, model_name: str, context_key: str) -> float:
+    if context_key not in supplemental_context_keys(context, model_name):
+        raise ValueError(
+            f"Context {context_key!r} is not registered for supplemental model {model_name!r}."
+        )
+    if context_key == "context_independent":
+        return float(context["context_independent_reference_window_seconds"])
+    return float(context_key)
+
+
+def balanced_indices(labels: np.ndarray, samples_per_class: int, seed: int = 0) -> np.ndarray:
+    labels = np.asarray(labels, dtype=np.int64)
+    samples_per_class = int(samples_per_class)
+    if labels.ndim != 1 or samples_per_class < 1:
+        raise ValueError("labels must be one dimensional and samples_per_class positive.")
+    rng = np.random.default_rng(int(seed))
+    selected = []
+    for class_id, class_name in enumerate(AAMI_MACRO_CLASSES):
+        available = np.flatnonzero(labels == class_id)
+        if available.size < samples_per_class:
+            raise ValueError(
+                f"Class {class_name} has {available.size} training examples, "
+                f"fewer than requested {samples_per_class}."
+            )
+        selected.append(rng.choice(available, size=samples_per_class, replace=False))
+    indices = np.concatenate(selected).astype(np.int64, copy=False)
+    rng.shuffle(indices)
+    return indices
+
+
+def build_supplemental_model_for_context(context: dict, model_name: str):
+    if model_name not in context["models"]:
+        raise ValueError(f"Unknown supplemental model {model_name!r}.")
+    from ecgstudy.models.supplemental import build_supplemental_model
+    model_config = {"model": context["supplemental_config"]["model"]}
+    return build_supplemental_model(
+        model_name,
+        model_config,
+        num_classes=len(context["primary_classes"]),
+    )
+
+
+def supplemental_capacity_inventory(context: dict) -> dict:
+    inventory = {}
+    for model_name in context["models"]:
+        model = build_supplemental_model_for_context(context, model_name)
+        parameters = [
+            parameter for parameter in model.parameters()
+        ]
+        trainable = [parameter for parameter in parameters if parameter.requires_grad]
+        inventory[model_name] = {
+            "model_name": str(model.model_name),
+            "trainable_parameters": int(sum(p.numel() for p in trainable)),
+            "registered_parameters": int(sum(p.numel() for p in parameters)),
+            "num_classes": int(len(context["primary_classes"])),
+            "uses_waveform": model_name != "rr_only",
+            "uses_rr_features": model_name != "multiscale_cnn",
+            "context_behavior": "context_invariant" if model_name in context["context_independent_models"] else "context_dependent",
+            "contexts": list(supplemental_context_keys(context, model_name)),
+        }
+    return inventory
+
+
+def write_supplemental_gate(context: dict, gate_name: str, report: dict) -> Path:
+    path = gate_report_path(context, gate_name)
+    payload = {
+        **report,
+        "gate": gate_name,
+        "git_commit": context["git_commit"],
+        "base_config_sha256": context["base_config_sha256"],
+        "supplemental_config_sha256": context["supplemental_config_sha256"],
+        "g1_approval_sha256": context.get("g1_approval_sha256"),
+        "rr_feature_metadata_sha256": context.get("rr_feature_metadata_sha256"),
+    }
+    write_json_atomic(path, payload)
+    return path
+
+
+def read_supplemental_gate(
+    context: dict,
+    gate_name: str,
+    expected_status: str | None = None,
+) -> dict:
+    path = gate_report_path(context, gate_name)
+    if not path.is_file():
+        raise FileNotFoundError(f"Supplemental gate {gate_name} is missing: {path}.")
+    report = json.loads(path.read_text(encoding="utf-8"))
+    expected = {
+        "gate": gate_name,
+        "git_commit": context["git_commit"],
+        "base_config_sha256": context["base_config_sha256"],
+        "supplemental_config_sha256": context["supplemental_config_sha256"],
+        "g1_approval_sha256": context.get("g1_approval_sha256"),
+        "rr_feature_metadata_sha256": context.get("rr_feature_metadata_sha256"),
+    }
+    for key, value in expected.items():
+        if report.get(key) != value:
+            raise RuntimeError(f"Supplemental gate {gate_name} has stale {key} provenance.")
+    if expected_status is not None and report.get("status") != expected_status:
+        raise RuntimeError(
+            f"Supplemental gate {gate_name} status is {report.get('status')!r}, "
+            f"expected {expected_status!r}."
+        )
+    return report
+
+
+def build_supplemental_dataset(
+    context: dict,
+    model_name: str,
+    split: str,
+    window_seconds: float,
+):
+    if model_name not in context["models"]:
+        raise ValueError(f"Unknown supplemental model {model_name!r}.")
+    if split not in {"train", "validation", "test"}:
+        raise ValueError("split must be train, validation, or test.")
+    if model_name == "rr_only" and float(window_seconds) != float(
+        context["context_independent_reference_window_seconds"]
+    ):
+        raise ValueError("RR only uses one context independent loader reference window.")
+    base = context["base_config"]
+    processed = Path(base["paths"]["processed_data"])
+    index = processed / f"mitbih_index_{context['protocol']}.csv"
+    rr_path = None
+    if model_name != "multiscale_cnn":
+        rr_path = context["rr_artifacts"]["split_artifacts"][split]["path"]
+    return MITBIHWindowDataset(
+        index,
+        processed / "signals",
+        split,
+        float(window_seconds),
+        int(base["data"]["mitbih"]["sampling_rate"]),
+        include_classes=context["primary_classes"],
+        rr_feature_csv=rr_path,
+        include_waveform=model_name != "rr_only",
+    )
+
+
+def build_supplemental_loader(
+    dataset,
+    base_config: dict,
+    shuffle: bool,
+    seed: int,
+    batch_size: int | None = None,
+) -> DataLoader:
+    training = base_config["training"]
+    size = int(batch_size or training.get("micro_batch_size", 32))
+    if size < 1:
+        raise ValueError("Supplemental batch size must be positive.")
+    if shuffle:
+        sampler = EpochCappedSampler(
+            dataset,
+            normal_cap=int(base_config["data"]["mitbih"].get("epoch_cap_n", 20000)),
+            seed=int(seed),
+        )
+        return DataLoader(
+            dataset,
+            batch_size=size,
+            sampler=sampler,
+            num_workers=int(training.get("num_workers", 0)),
+            pin_memory=torch.cuda.is_available(),
+        )
+    return DataLoader(
+        dataset,
+        batch_size=size,
+        shuffle=False,
+        num_workers=int(training.get("num_workers", 0)),
+        pin_memory=torch.cuda.is_available(),
+    )
+
+
+def validate_supplemental_learning_rate_payload(context: dict, payload: dict) -> dict[str, float]:
+    if not isinstance(payload, dict):
+        raise ValueError("Supplemental learning rate payload must be a mapping.")
+    for field, expected in (
+        ("git_commit", context["git_commit"]),
+        ("base_config_sha256", context["base_config_sha256"]),
+        ("supplemental_config_sha256", context["supplemental_config_sha256"]),
+    ):
+        if payload.get(field) != expected:
+            raise RuntimeError(f"Supplemental learning rate payload has stale {field}.")
+    if set(payload.get("models", {})) != set(context["models"]):
+        raise ValueError("Learning rate payload must contain exactly all three models.")
+    if payload.get("learning_rate_grid") != list(context["learning_rate_grid"]):
+        raise RuntimeError("Learning rate payload has a stale learning rate grid.")
+    expected_window = float(context["supplemental_config"]["learning_rate_selection_window_seconds"])
+    if float(payload.get("selection_window_seconds", -1)) != expected_window:
+        raise RuntimeError("Learning rate payload has a stale selection window.")
+    if int(payload.get("selection_seed", -1)) != context["learning_rate_selection_seed"]:
+        raise RuntimeError("Learning rate payload has a stale selection seed.")
+    if payload.get("validation_only") is not True or payload.get("test_records_touched") is not False:
+        raise RuntimeError("Learning rate selection must use validation only and not touch test records.")
+    expected_contexts = {
+        name: list(supplemental_context_keys(context, name)) for name in context["models"]
+    }
+    if payload.get("contexts_by_model") != expected_contexts:
+        raise RuntimeError("Learning rate payload has stale context metadata.")
+    expected_loader_windows = {
+        name: supplemental_reference_window(
+            context,
+            name,
+            "context_independent" if name in context["context_independent_models"]
+            else format(expected_window, "g"),
+        )
+        for name in context["models"]
+    }
+    if payload.get("selection_loader_window_seconds") != expected_loader_windows:
+        raise RuntimeError("Learning rate payload has invalid loader reference windows.")
+    selected = {}
+    for name in context["models"]:
+        trials = payload["models"][name].get("trials", [])
+        if len(trials) != len(context["learning_rate_grid"]):
+            raise RuntimeError(f"Learning rate trial grid is incomplete for {name}.")
+        by_lr = {}
+        for trial in trials:
+            lr = float(trial["learning_rate"])
+            score = float(trial["best_validation_macro_f1"])
+            if lr in by_lr or lr not in context["learning_rate_grid"] or not np.isfinite(score):
+                raise RuntimeError(f"Invalid learning rate trial for {name}.")
+            by_lr[lr] = score
+        if set(by_lr) != set(context["learning_rate_grid"]):
+            raise RuntimeError(f"Learning rate trials do not cover the exact grid for {name}.")
+        best_score = max(by_lr.values())
+        expected_lr = min(lr for lr, score in by_lr.items() if score == best_score)
+        selected_lr = float(payload["models"][name]["learning_rate"])
+        if not np.isclose(selected_lr, expected_lr):
+            if by_lr.get(selected_lr) == best_score:
+                raise ValueError(f"Tied validation scores must prefer the lower learning rate for {name}.")
+            raise RuntimeError(f"Selected learning rate does not match validation trials for {name}.")
+        selected[name] = selected_lr
+    return selected
+
+
+def calculate_supplemental_upper_bounds(
+    report: dict,
+    max_epochs: int,
+    seed_count: int,
+    lr_count: int,
+) -> dict:
+    if any(int(value) < 1 for value in (max_epochs, seed_count, lr_count)):
+        raise ValueError("Epoch, seed, and learning rate counts must be positive.")
+    expected_contexts = {
+        "multiscale_cnn": ("0.8", "3", "6", "12"),
+        "multiscale_cnn_rr": ("0.8", "3", "6", "12"),
+        "rr_only": ("context_independent",),
+    }
+    models = tuple(report.get("models", ()))
+    contexts = report.get("contexts_by_model", {})
+    if set(models) != set(SUPPLEMENTAL_MODEL_NAMES) or any(
+        tuple(contexts.get(name, ())) != expected_contexts[name]
+        for name in SUPPLEMENTAL_MODEL_NAMES
+    ):
+        raise ValueError("Supplemental model contexts do not match the registered fitted conditions.")
+    expected_lr_keys = {
+        "multiscale_cnn": "3",
+        "multiscale_cnn_rr": "3",
+        "rr_only": "context_independent",
+    }
+    if report.get("learning_rate_selection_key_by_model") != expected_lr_keys:
+        raise ValueError("Supplemental learning rate selection keys do not match model contexts.")
+    measurements = report.get("window_measurements", {})
+    if set(measurements) != set(SUPPLEMENTAL_MODEL_NAMES):
+        raise ValueError("Supplemental timing measurements do not match the model set.")
+    per_condition = {}
+    lr_seconds = 0.0
+    main_seconds = 0.0
+    for name in SUPPLEMENTAL_MODEL_NAMES:
+        if set(measurements[name]) != set(expected_contexts[name]):
+            raise ValueError("Supplemental timing cells do not match their registered context maps.")
+        for key in expected_contexts[name]:
+            cell = measurements[name][key]
+            if cell.get("status") != "completed":
+                raise ValueError(f"Supplemental timing is incomplete for {name} at {key}.")
+            seconds = _require_positive(cell.get("epoch_time_s"), f"{name} {key} epoch time")
+            _require_positive(cell.get("peak_allocated_mb"), f"{name} {key} peak memory")
+            per_condition[f"{name}:{key}"] = seconds
+            main_seconds += seconds * int(max_epochs) * int(seed_count)
+            if key == expected_lr_keys[name]:
+                lr_seconds += seconds * int(max_epochs) * int(lr_count)
+    return {
+        "per_model_window_seconds": per_condition,
+        "main_matrix_seconds_upper_bound": float(main_seconds),
+        "learning_rate_selection_seconds_upper_bound": float(lr_seconds),
+        "unique_fitted_condition_count": len(per_condition),
+    }
+
+
+def read_supplemental_context_from_gate(context: dict, gate_name: str) -> dict:
+    return read_supplemental_gate(context, gate_name)
