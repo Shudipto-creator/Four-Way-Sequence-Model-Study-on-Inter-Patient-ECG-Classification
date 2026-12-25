@@ -101,5 +101,7 @@ def test_dataset_can_attach_split_aligned_rr_features(tmp_path):
     with pytest.raises(ValueError, match="one row per filtered dataset example"):
         MITBIHWindowDataset(
             index_path, signal_dir, "train", 0.4, 360,
-            include_classes=("N", "S", "V", "F"), rr_features=rr[:1],
+            include_classes=("N", "S", "V", "F"),
+            rr_features=rr[:1],
+            rr_feature_identities=frame[["record", "sample"]].to_numpy(dtype=np.int64),
         )
