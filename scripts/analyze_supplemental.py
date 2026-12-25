@@ -10,11 +10,7 @@ import pandas as pd
 
 from ecgstudy.data.labels import AAMI_MACRO_CLASSES
 from ecgstudy.stats import cluster_seed_bootstrap_paired_macro_f1, verify_prediction_alignment
-from ecgstudy.supplemental import (
-    SUPPLEMENTAL_MODEL_NAMES,
-    SUPPLEMENTAL_TIER_WINDOWS,
-    _run_id if False else SUPPLEMENTAL_MODEL_NAMES,
-)
+from ecgstudy.supplemental import SUPPLEMENTAL_TIER_WINDOWS
 from ecgstudy.utils import get_git_commit, load_yaml, sha256_file, utc_timestamp, write_json_atomic
 
 
