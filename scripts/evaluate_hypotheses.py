@@ -44,6 +44,8 @@ def h5c_noninferiority_verdict(
     crossed: pd.DataFrame,
     expected_seed_ids: tuple[int, ...] | list[int],
     margin: float = 0.01,
+    expected_confidence: float = 0.95,
+    minimum_resamples: int = 2000,
 ) -> tuple[str, str]:
     """Apply H5(c) to strict-subject crossed patient and training-seed intervals."""
     expected = {int(value) for value in expected_seed_ids}
@@ -51,12 +53,17 @@ def h5c_noninferiority_verdict(
         raise ValueError("Expected seed IDs must be a non-empty unique sequence.")
     if not np.isfinite(margin) or margin <= 0:
         raise ValueError("The non-inferiority margin must be finite and positive.")
+    if not 0.0 < expected_confidence < 1.0:
+        raise ValueError("Expected confidence must lie strictly between zero and one.")
+    if minimum_resamples < 1:
+        raise ValueError("Minimum bootstrap resamples must be positive.")
     if crossed.empty:
         return "not_evaluated", "No crossed patient and training-seed bootstrap results are available."
 
     required = {
         "protocol", "window_s", "model_a", "model_b", "difference",
         "ci_low", "ci_high", "seed_ids", "n_seeds", "interval_type",
+        "confidence", "n_resamples",
     }
     missing = required - set(crossed.columns)
     if missing:
@@ -86,6 +93,22 @@ def h5c_noninferiority_verdict(
             "not_evaluated",
             "H5(c) requires the paired crossed patient and training-seed percentile bootstrap, "
             "not a patient-only interval.",
+        )
+    confidences = pd.to_numeric(selected["confidence"], errors="coerce")
+    resamples = pd.to_numeric(selected["n_resamples"], errors="coerce")
+    if not np.isfinite(confidences.to_numpy(dtype=float)).all() or not np.isclose(
+        confidences.to_numpy(dtype=float), expected_confidence
+    ).all():
+        return (
+            "not_evaluated",
+            f"H5(c) requires the registered {expected_confidence:.3f} confidence level.",
+        )
+    if not np.isfinite(resamples.to_numpy(dtype=float)).all() or not (
+        resamples >= minimum_resamples
+    ).all():
+        return (
+            "not_evaluated",
+            f"H5(c) requires at least {minimum_resamples} crossed bootstrap resamples.",
         )
 
     def parse_seed_ids(value) -> set[int]:
@@ -442,8 +465,13 @@ def main():
     # H5(c): the registered margin is evaluated only on strict-subject crossed
     # patient and training-seed intervals and the complete pre-registered seed set.
     crossed = read_csv(stats / "paired_crossed_patient_seed_bootstrap.csv")
+    evaluation_cfg = config.get("evaluation", {})
     status, evidence = h5c_noninferiority_verdict(
-        crossed, expected_seed_ids, margin=0.01
+        crossed,
+        expected_seed_ids,
+        margin=0.01,
+        expected_confidence=float(evaluation_cfg.get("confidence_level", 0.95)),
+        minimum_resamples=int(evaluation_cfg.get("bootstrap_resamples", 2000)),
     )
     rows.append(verdict(
         status, evidence, "H5c",

@@ -34,6 +34,8 @@ def crossed_row(
         "seed_ids": seed_ids,
         "n_seeds": n_seeds,
         "interval_type": "paired crossed patient and training-seed percentile bootstrap",
+        "confidence": 0.95,
+        "n_resamples": 2000,
     }
 
 
@@ -111,3 +113,26 @@ def test_h5c_rejects_missing_seed_metadata():
         h5c_noninferiority_verdict(
             pd.DataFrame([row]), [0, 1, 2, 3, 4], margin=0.01
         )
+
+
+
+def test_h5c_rejects_wrong_confidence_level():
+    row = crossed_row()
+    row["confidence"] = 0.90
+    status, evidence = h5c_noninferiority_verdict(
+        pd.DataFrame([row]), [0, 1, 2, 3, 4],
+        margin=0.01, expected_confidence=0.95,
+    )
+    assert status == "not_evaluated"
+    assert "registered 0.950 confidence level" in evidence
+
+
+def test_h5c_rejects_too_few_bootstrap_resamples():
+    row = crossed_row()
+    row["n_resamples"] = 500
+    status, evidence = h5c_noninferiority_verdict(
+        pd.DataFrame([row]), [0, 1, 2, 3, 4],
+        margin=0.01, minimum_resamples=2000,
+    )
+    assert status == "not_evaluated"
+    assert "at least 2000" in evidence
