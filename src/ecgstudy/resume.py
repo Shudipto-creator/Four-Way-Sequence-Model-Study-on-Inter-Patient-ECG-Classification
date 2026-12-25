@@ -69,6 +69,7 @@ def validate_completed_run(
             f"Run ledger lacks provenance fields: {sorted(missing_columns)}"
         )
     if ledger.empty:
+        reject_orphaned_artifacts()
         return False
 
     selected = ledger.loc[ledger["run_id"].astype(str) == run_id]

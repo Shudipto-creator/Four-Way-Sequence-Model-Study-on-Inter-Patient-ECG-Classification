@@ -132,3 +132,17 @@ def test_unledgered_metadata_is_not_silently_ignored(tmp_path):
     (metadata_dir / "interrupted.json").write_text("{}", encoding="utf-8")
     with pytest.raises(RuntimeError, match="unledgered artifacts"):
         validate_completed_run(tmp_path, "interrupted", "abc123", "cfg123")
+
+
+
+def test_empty_ledger_does_not_hide_orphaned_run_files(tmp_path):
+    pd.DataFrame(columns=["run_id", "git_commit", "config_sha256", "protocol"]).to_csv(
+        tmp_path / "runs.csv", index=False
+    )
+    checkpoint_dir = tmp_path / "checkpoints"
+    checkpoint_dir.mkdir()
+    (checkpoint_dir / "empty_ledger_run.pt").write_bytes(b"partial")
+    with pytest.raises(RuntimeError, match="unledgered artifacts"):
+        validate_completed_run(
+            tmp_path, "empty_ledger_run", "abc123", "cfg123"
+        )
