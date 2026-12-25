@@ -8,6 +8,7 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
+import torch
 from torch.utils.data import DataLoader
 
 from ecgstudy.data.datasets import EpochCappedSampler, MITBIHWindowDataset
@@ -302,7 +303,7 @@ def build_supplemental_datasets(
     rr_artifacts: dict,
     model_name: str,
     window_seconds: float,
-    include_test: bool = False,
+    split_names: tuple[str, ...] = ("train", "validation"),
 ) -> tuple[dict, dict]:
     """Construct only requested split datasets, with RR and waveform use explicit."""
     if model_name not in SUPPLEMENTAL_MODEL_NAMES:
@@ -313,13 +314,18 @@ def build_supplemental_datasets(
     signal_dir = processed_root / "signals"
     uses_rr = model_name in {"multiscale_cnn_rr", "rr_only"}
     include_waveform = model_name != "rr_only"
-    rr_path = None
-    if uses_rr:
-        rr_path = rr_artifacts["split_artifacts"]["train"]["path"].parent / (
-            f"rr_features_{protocol}_"
-        )
+    allowed_splits = {"train", "validation", "test"}
+    requested_splits = tuple(split_names)
+    if (
+        not requested_splits
+        or len(requested_splits) != len(set(requested_splits))
+        or not set(requested_splits).issubset(allowed_splits)
+    ):
+        raise ValueError("split_names must be a non empty unique subset of train, validation and test.")
+    if "train" not in requested_splits and "validation" not in requested_splits and requested_splits != ("test",):
+        raise ValueError("Test only construction must request exactly the test split.")
     datasets = {}
-    for split in (("train", "validation", "test") if include_test else ("train", "validation")):
+    for split in requested_splits:
         feature_csv = None
         if uses_rr:
             feature_csv = rr_artifacts["split_artifacts"][split]["path"]
@@ -367,14 +373,14 @@ def build_supplemental_loaders(
             batch_size=batch_size,
             sampler=train_sampler,
             num_workers=num_workers,
-            pin_memory=bool(__import__("torch").cuda.is_available()),
+            pin_memory=torch.cuda.is_available(),
         ),
         "validation": DataLoader(
             datasets["validation"],
             batch_size=batch_size,
             shuffle=False,
             num_workers=num_workers,
-            pin_memory=bool(__import__("torch").cuda.is_available()),
+            pin_memory=bool(torch.cuda.is_available()),
         ),
     }
     if "test" in datasets:
@@ -383,7 +389,7 @@ def build_supplemental_loaders(
             batch_size=batch_size,
             shuffle=False,
             num_workers=num_workers,
-            pin_memory=bool(__import__("torch").cuda.is_available()),
+            pin_memory=bool(torch.cuda.is_available()),
         )
     classes = len(tuple(data_cfg["primary_classes"]))
     weights = inverse_frequency_weights(
