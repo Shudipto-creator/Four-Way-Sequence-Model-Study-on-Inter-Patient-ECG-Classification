@@ -4,7 +4,7 @@ An open source benchmark for reproducibly comparing **BiLSTM, Transformer, Mamba
 
 This repository is a benchmark and evaluation framework, not a claim of a novel sequence architecture. The gated Mamba and attention configuration is one candidate model in the comparison. Its building blocks have substantial prior overlap with published state space, local attention, global attention, and gated fusion methods.
 
-> **Research integrity status (25 December 2026):** The research audit is in the draft branch `research/validity-audit`, not merged to `main`. The revised four-class task, prediction alignment checks, crossed patient and seed inference, active-only ablation modules, and 2026 literature audit are implemented in the branch. GitHub Actions CI passed on the audited branch revision, including 207 unit tests, the registered four-model parameter check, the isolated synthetic demo, and report generation smoke tests. These software checks do not establish empirical model performance or publication readiness. The previous G1 through G4 approvals and five-logit MIT-BIH artifacts are invalid for this revised protocol and must be regenerated. No final training has been launched. There are no new empirical scores. Keep the branch in draft status until the data gates and remaining study design blockers are resolved.
+> **Research integrity status (25 December 2026):** The research audit is in the draft branch `research/validity-audit`, not merged to `main`. The primary four-class task, exact beat identity checks, crossed patient and seed inference, active-only hybrid ablations, supplemental CNN and RR controls, primary artifact hash validation, and Tier A preflight are implemented. GitHub Actions passed on source revision `1ca8a1850a4a1d8621a60f6f164c9b427f35ca702392fa248b1e6ebd3e44b6c4` with 310 tests, a 7.119 percent primary parameter spread, the four-class synthetic demo, and report generation smoke tests. These are software checks only. CI had no MIT-BIH data or empirical model runs, so it supports no performance claim. Old approvals and five-logit artifacts are invalid for this protocol. No final training has been launched. Keep this branch in draft until human data review and measured compute approval are completed.
 
 ## Research questions
 
@@ -202,7 +202,7 @@ RR features include future annotation timing. RR based results are offline, anno
 | RR feature derivation and train only scaling | Implemented, feature artifacts not yet generated on the frozen revision |
 | RR only context handling | One context independent model per seed, predictions reused for waveform context comparisons |
 | Supplemental G2, G3, G4, approval, LR selection and run scripts | Implemented, gates and training not yet executed |
-| Current GitHub Actions run | 303 tests passed, parameter spread 7.119 percent, four class demo and report smoke tests passed |
+| Current GitHub Actions run | 310 tests passed, parameter spread 7.119 percent, four class demo and report smoke tests passed |
 | Full MIT BIH and PTB XL experiments | Not run |
 | Empirical model scores | Not available |
 

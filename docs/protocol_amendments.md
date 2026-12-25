@@ -192,3 +192,21 @@ No performance value, confidence interval, fitted slope, or figure derived from 
 **Decision.** Before any supplemental fit, the matrix runner validates the complete primary Tier A evidence set: four primary model families, all four registered waveform contexts, all five registered training seeds, exactly 80 run records, current source and configuration provenance, complete prediction counts, and identical held out beat labels and record, sample and subject identities across all primary prediction archives. The validation is read only and exits before supplemental training. The top level orchestration invokes the combined supplemental matrix only for Tier A. Tier B and Tier C explicitly skip this combined supplemental comparison analysis.
 
 **Effect.** This prevents reduced primary tiers from generating a partially supported supplemental comparison table or wasting compute on 45 supplemental fits that cannot be compared with the full primary matrix. Supplemental comparisons remain exploratory and separate from the primary confirmatory hypotheses. No empirical training or test evaluation is performed by this amendment.
+
+
+## Amendment A20, 2026-12-25: hash and validate primary run artifacts before reuse
+
+**Issue.** A saved prediction archive can be structurally valid yet incomplete, altered, associated with a different configuration, or detached from the checkpoint and training history that produced it. File presence alone is insufficient provenance for a paired comparison or resumed run.
+
+**Decision.** Every completed primary run records SHA256 hashes for its checkpoint, training history, and prediction archive. The resume validator checks all three hashes before accepting a run as complete. Statistical analysis checks run ID, source revision, configuration hash, and protocol against the ledger, verifies the prediction archive hash, checks the expected test example count, requires aligned one dimensional arrays, enforces integer beat labels and beat identities, requires string patient identities, and rejects class IDs outside N, S, V, F. The supplemental primary preflight also verifies the configured checkpoint and history paths and all three artifact hashes before reading a primary prediction archive.
+
+**Effect.** Existing run artifacts that lack these hashes cannot be accepted as complete and must be regenerated or explicitly excluded. This amendment adds provenance and integrity checks only. It does not create training results or authorize training.
+
+
+## Amendment A21, 2026-12-25: validate primary model identity and parameter stability before supplemental comparison
+
+**Issue.** The Tier A primary preflight verifies the 80 registered run IDs and exact held out beat identities. It must also ensure that each record belongs to the intended full model family and that model capacity does not change with waveform context.
+
+**Decision.** For every primary run, the preflight checks that the saved model identity matches the requested BiLSTM, Transformer, Mamba, or full Hybrid family, that the architectural variant is full, and that no sensitivity experiment tag is present. For each family, trainable parameter count must remain constant across the four waveform windows. At every window, the preflight calculates relative spread using the same maximum minus minimum divided by mean formula as the model factory. It rejects spread above the registered 20 percent hard limit and reports the 10 percent soft target separately.
+
+**Effect.** Supplemental comparisons cannot start from a primary matrix with mislabeled models, altered architecture variants, context dependent parameter counts, or model size spread above the hard limit. The preflight is read only. It does not inspect raw test signals, fit a model, or change the primary hypotheses.

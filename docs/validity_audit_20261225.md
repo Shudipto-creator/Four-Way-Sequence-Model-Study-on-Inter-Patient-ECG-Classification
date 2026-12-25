@@ -67,3 +67,12 @@ The baseline requirement is now specific:
 - CI validates the software path only. Before any supplemental training, regenerate the data approval and RR feature artifacts for the frozen source revision, pass G2 and G3, measure G4, review and approve the separate compute budget, and select learning rates on validation only.
 
 The 2026 medRxiv study by Alforja and Aban is a relevant waveform, RR and context design reference. It uses five record-grouped development folds for selection but only one final seed per model-stage condition, with a conventional 22-record evaluation split. The patient-grouped 2026 Frontiers article includes a CNN baseline and external INCART testing but uses a different five-class protocol; its external decline is descriptive rather than a tested claim of statistical significance. Neither source supplies a directly comparable result for this four-class strict-subject experiment.
+
+
+## Latest software integrity checks, 25 December 2026
+
+The primary run metadata records SHA256 hashes for each checkpoint, training history, and prediction archive. Resume validation checks all three. Primary statistical loading checks source revision, configuration hash, protocol, prediction hash, expected test count, array dimensions and types, and the four class label range. The supplemental Tier A preflight checks the configured checkpoint and history paths and all three artifact hashes before accepting a primary run.
+
+The Tier A preflight validates all 80 registered primary runs, confirms exact beat identity alignment, checks the saved model family and full variant, requires parameter count stability across waveform contexts, and enforces the registered 20 percent hard parameter spread limit. The 10 percent parameter target is reported separately.
+
+Source revision `1ca8a1850a4a1d8621a60f6f164c9b427f35ca702392fa248b1e6ebd3e44b6c4` passed GitHub Actions with 310 tests in 60.36 seconds. The four family parameter spread was 7.119 percent. Compilation, shell checks, parameter checks, the synthetic four class demo, and report generation smoke tests passed. The smoke report had no real MIT-BIH data or empirical checkpoints, so every empirical hypothesis was correctly marked not evaluated. This is software validation, not evidence of model performance.
