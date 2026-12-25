@@ -162,21 +162,42 @@ This is an offline research benchmark, not a medical device and not intended for
 
 See docs/references.bib and docs/literature_notes.md. References with unverified bibliographic details are marked as pending and should not be used in a final submission until checked.
 
+## Supplemental control workflow
+
+Run these steps only after downloading and preprocessing MIT BIH, reviewing the strict subject index, and recording the current G1 data approval. RR feature preparation refuses to run without that approval.
+
+```bash
+python scripts/prepare_rr_features.py --config configs/base.yaml
+python scripts/check_supplemental_capacity.py --config configs/base.yaml --supplemental-config configs/supplemental.yaml
+python scripts/single_batch_overfit_supplemental.py --config configs/base.yaml --supplemental-config configs/supplemental.yaml
+python scripts/measure_supplemental_baseline.py --config configs/base.yaml --supplemental-config configs/supplemental.yaml
+python scripts/approve_supplemental_compute.py --config configs/base.yaml --supplemental-config configs/supplemental.yaml --reason "Reviewed the measured context specific runtime and peak GPU memory for all nine unique supplemental conditions."
+python scripts/select_supplemental_learning_rates.py --config configs/base.yaml --supplemental-config configs/supplemental.yaml
+python scripts/run_supplemental.py --config configs/base.yaml --supplemental-config configs/supplemental.yaml
+python scripts/profile_supplemental.py --config configs/base.yaml --supplemental-config configs/supplemental.yaml
+python scripts/analyze_supplemental.py --config configs/base.yaml --supplemental-config configs/supplemental.yaml
+```
+
+The supplemental runner requires the complete matrix and writes to its own result area. The two waveform models use four contexts and five seeds. RR only has no waveform input, so it is fitted once per seed and its prediction archive is reused in comparisons at every waveform context. The complete matrix has 45 fitted runs, not 60. All RR based results are offline annotation assisted controls, not deployable real time results. Pairwise supplemental comparisons remain exploratory and do not change the primary hypotheses.
+
 ## Current implementation status
 
 | Component | Status |
 |---|---|
-| Research specification and hypotheses | Retained and documented |
-| Split audit and protocol correction | Implemented, data validation pending |
-| MIT-BIH and PTB-XL loaders | Implemented, dataset validation pending |
-| Four model families and ablation paths | Implemented, parameter match test covered |
-| Training, evaluation, profiling, and reporting scripts | Implemented, CI smoke tests passed on revision 9de8e9bf |
-| Unit and synthetic integration tests | 75 passed on revision 9de8e9bf |
-| Single-batch overfit and GPU gates | Scripts added, not run |
-| Full MIT-BIH and PTB-XL experiments | Not run |
-| Empirical report results | Not available yet |
+| Primary four model implementation and registered hypotheses | Code and protocol checks implemented |
+| Strict subject data split and preprocessing | Implemented, current data approval must be regenerated on the frozen revision |
+| Paired beat identity and patient and seed inference | Implemented and tested |
+| Hybrid ablation capacity and metadata validation | Implemented and tested |
+| Supplemental multiscale CNN, waveform plus RR, and RR only controls | Separate gated code path implemented |
+| RR feature derivation and train only scaling | Implemented, feature artifacts not yet generated on the frozen revision |
+| RR only context handling | One context independent model per seed, predictions reused for waveform context comparisons |
+| Supplemental G2, G3, G4, approval, LR selection and run scripts | Implemented, gates and training not yet executed |
+| Current GitHub Actions run | 262 tests passed, parameter spread 7.119 percent, four class demo and report smoke tests passed |
+| Full MIT BIH and PTB XL experiments | Not run |
+| Empirical model scores | Not available |
 
-
+The CI checks validate the software and synthetic smoke path only. They do not validate model performance or publication readiness. The main and supplemental data gates, RR feature preparation, measured compute review, and learning rate selection must be completed on the frozen source revision before final training. No final training has been launched by this audit.
+ 
 ## Compute-budget gate
 
 After preprocessing, run the measured one-epoch baseline for all four models:
