@@ -101,3 +101,36 @@ def test_compute_budget_requires_all_45_unique_fitted_conditions():
     )
     assert result["unique_fitted_condition_count"] == 9
     assert result["main_matrix_seconds_upper_bound"] == 9 * 10 * 10 * 5
+
+
+def test_supplemental_compute_budget_rejects_wrong_rr_only_context_key():
+    contexts = {
+        "multiscale_cnn": ("0.8", "3", "6", "12"),
+        "multiscale_cnn_rr": ("0.8", "3", "6", "12"),
+        "rr_only": ("3",),
+    }
+    measurements = {
+        model: {
+            key: {
+                "status": "completed",
+                "epoch_time_s": 10.0,
+                "peak_allocated_mb": 500.0,
+            }
+            for key in keys
+        }
+        for model, keys in contexts.items()
+    }
+    report = {
+        "models": list(contexts),
+        "contexts_by_model": contexts,
+        "learning_rate_selection_key_by_model": {
+            "multiscale_cnn": "3",
+            "multiscale_cnn_rr": "3",
+            "rr_only": "3",
+        },
+        "window_measurements": measurements,
+    }
+    with pytest.raises(ValueError, match="model contexts"):
+        calculate_supplemental_upper_bounds(
+            report, max_epochs=60, seed_count=5, lr_count=3
+        )

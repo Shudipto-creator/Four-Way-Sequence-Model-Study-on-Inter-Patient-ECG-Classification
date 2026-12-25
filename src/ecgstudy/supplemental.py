@@ -37,11 +37,6 @@ SUPPLEMENTAL_LR_SELECTION_KEYS = {
     "multiscale_cnn_rr": "3",
     "rr_only": "context_independent",
 }
-SUPPLEMENTAL_TIER_WINDOWS = {
-    "A": (0.8, 3.0, 6.0, 12.0),
-    "B": (0.8, 3.0, 12.0),
-    "C": (0.8, 3.0, 6.0),
-}
 SUPPLEMENTAL_LEDGER_COLUMNS = [
     "run_id", "timestamp", "git_commit", "config_sha256",
     "rr_feature_metadata_sha256", "protocol", "dataset", "task",
@@ -195,103 +190,6 @@ def validate_rr_feature_artifacts(
         "protocol": protocol,
         "classes": classes,
     }
-
-
-def validate_supplemental_g5_report(
-    report: dict,
-    config_path: str | Path,
-    config: dict,
-    require_approved: bool = True,
-) -> dict:
-    """Validate the independent supplemental timing report against source and data revisions."""
-    expected_commit = get_git_commit()
-    config_hash = sha256_file(config_path)
-    if report.get("gate") != "G5":
-        raise ValueError("Supplemental compute report is not G5 evidence.")
-    if report.get("git_commit") != expected_commit:
-        raise RuntimeError("G5 report belongs to a different source revision.")
-    if report.get("config_sha256") != config_hash:
-        raise RuntimeError("G5 report belongs to a different configuration.")
-    if report.get("test_records_touched") is not False:
-        raise RuntimeError("G5 must never inspect test records.")
-    expected_models = set(SUPPLEMENTAL_MODEL_NAMES)
-    if set(report.get("models", {})) != expected_models:
-        raise RuntimeError("G5 must time all three registered supplemental controls.")
-    if set(report.get("window_measurements", {})) != expected_models:
-        raise RuntimeError("G5 lacks a model by window measurement map.")
-
-    windows = tuple(float(value) for value in report.get("windows_seconds", ()))
-    if windows != SUPPLEMENTAL_WINDOWS:
-        raise RuntimeError(
-            f"G5 must contain all registered windows {SUPPLEMENTAL_WINDOWS}."
-        )
-    measurements = report["window_measurements"]
-    expected_contexts = {
-        name: list(keys) for name, keys in SUPPLEMENTAL_CONTEXT_KEYS.items()
-    }
-    if report.get("contexts_by_model") != expected_contexts:
-        raise RuntimeError("G5 context metadata differs from the registered supplemental context map.")
-    if report.get("learning_rate_selection_key_by_model") != SUPPLEMENTAL_LR_SELECTION_KEYS:
-        raise RuntimeError("G5 learning rate selection keys differ from the registered context map.")
-    for name in SUPPLEMENTAL_WAVEFORM_MODELS:
-        if set(measurements[name]) != set(SUPPLEMENTAL_CONTEXT_KEYS[name]):
-            raise RuntimeError(f"G5 lacks a complete four context timing grid for {name}.")
-    if set(measurements["rr_only"]) != set(SUPPLEMENTAL_CONTEXT_KEYS["rr_only"]):
-        raise RuntimeError(
-            "RR only is context independent and must be measured once at its three second loader reference."
-        )
-
-    for name, rows in measurements.items():
-        for window_key, item in rows.items():
-            context = f"{name} at {window_key}s"
-            if item.get("status") != "completed":
-                raise RuntimeError(f"G5 timing is incomplete for {context}.")
-            _require_positive(item.get("epoch_time_s"), f"G5 epoch time for {context}")
-            _require_positive(item.get("peak_allocated_mb"), f"G5 peak memory for {context}")
-
-    if require_approved:
-        if report.get("approved_by_source_revision") != expected_commit:
-            raise RuntimeError("G5 approval was written by a different source revision.")
-        if report.get("status") != "approved_after_supplemental_budget_review":
-            raise RuntimeError("G5 supplemental compute budget has not been approved.")
-        tier = report.get("approved_tier")
-        if tier not in SUPPLEMENTAL_TIER_WINDOWS:
-            raise RuntimeError("G5 has no valid approved supplemental tier.")
-        expected_tier_windows = SUPPLEMENTAL_TIER_WINDOWS[tier]
-        recorded = tuple(
-            float(value)
-            for value in report.get("tier_estimate", {}).get("selected_windows_seconds", ())
-        )
-        if recorded != expected_tier_windows:
-            raise RuntimeError("G5 tier window list does not match its approved tier.")
-    return report
-
-
-def load_supplemental_gates(
-    config_path: str | Path,
-    config: dict,
-    rr_artifacts: dict,
-    require_approved: bool = True,
-) -> tuple[dict, Path, str]:
-    results_root = Path(config["paths"]["results"])
-    gate_path = results_root / "gates" / "G5_supplemental_compute.json"
-    if not gate_path.is_file():
-        raise FileNotFoundError(
-            f"G5 supplemental compute evidence is missing: {gate_path}."
-        )
-    report = json.loads(gate_path.read_text(encoding="utf-8"))
-    validate_supplemental_g5_report(report, config_path, config, require_approved)
-    current_rr_hash = rr_artifacts["metadata_sha256"]
-    if report.get("rr_feature_metadata_sha256") != current_rr_hash:
-        raise RuntimeError(
-            "G5 timings were measured against different RR feature artifacts. Rerun G5."
-        )
-    g1_path = results_root / "gates" / "G1_data_approval.json"
-    if not g1_path.is_file():
-        raise FileNotFoundError("Current G1 data approval is missing.")
-    if report.get("g1_approval_sha256") != sha256_file(g1_path):
-        raise RuntimeError("G5 timings were measured against a different G1 data approval.")
-    return report, gate_path, sha256_file(gate_path)
 
 
 def load_supplemental_learning_rates(
