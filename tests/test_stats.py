@@ -192,3 +192,61 @@ def test_crossed_probe_bootstrap_rejects_unpaired_seeds():
         cluster_seed_bootstrap_paired_accuracy_multiway(
             y, {0: y}, {1: y}, keys, fillers, n_resamples=20,
         )
+
+
+def test_monotonic_gap_bootstrap_uses_shared_patient_and_seed_resamples():
+    from ecgstudy.stats import cluster_seed_averaged_monotonic_gap
+
+    y = np.asarray([0, 1, 2, 3] * 4, dtype=np.int64)
+    groups = np.asarray(["p1"] * 4 + ["p2"] * 4 + ["p3"] * 4 + ["p4"] * 4)
+    windows = (0.8, 3.0, 6.0, 12.0)
+    predictions_mamba = {}
+    predictions_transformer = {}
+    for window_index, window in enumerate(windows):
+        predictions_mamba[window] = {}
+        predictions_transformer[window] = {}
+        for run_seed in (0, 1, 2, 3, 4):
+            predictions_mamba[window][run_seed] = y.copy()
+            pred = y.copy()
+            error_count = window_index + 1
+            pred[:error_count] = (pred[:error_count] + 1) % 4
+            predictions_transformer[window][run_seed] = pred
+    result = cluster_seed_averaged_monotonic_gap(
+        y,
+        predictions_mamba,
+        predictions_transformer,
+        groups,
+        windows,
+        n_resamples=300,
+        confidence=0.95,
+        seed=19,
+    )
+    assert result["windows_seconds"] == list(windows)
+    assert len(result["window_gaps"]) == 4
+    assert len(result["adjacent_differences"]) == 3
+    assert result["n_groups"] == 4
+    assert result["n_seeds"] == 5
+    assert result["seed_ids"] == "0,1,2,3,4"
+    assert result["n_resamples"] == 300
+    assert result["interval_type"].startswith("joint paired crossed patient and training seed")
+
+
+def test_monotonic_gap_bootstrap_rejects_seed_mismatch_across_contexts():
+    from ecgstudy.stats import cluster_seed_averaged_monotonic_gap
+
+    y = np.asarray([0, 1, 2, 3] * 3, dtype=np.int64)
+    groups = np.asarray(["p1"] * 4 + ["p2"] * 4 + ["p3"] * 4)
+    windows = (0.8, 3.0, 6.0)
+    predictions_a = {
+        window: {run_seed: y.copy() for run_seed in (0, 1, 2)}
+        for window in windows
+    }
+    predictions_b = {
+        window: {run_seed: y.copy() for run_seed in (0, 1, 2)}
+        for window in windows
+    }
+    predictions_a[6.0] = {0: y.copy(), 1: y.copy(), 3: y.copy()}
+    with pytest.raises(ValueError, match="same complete training seed set"):
+        cluster_seed_averaged_monotonic_gap(
+            y, predictions_a, predictions_b, groups, windows, n_resamples=100
+        )

@@ -142,8 +142,10 @@ def cluster_bootstrap_seed_averaged_metric(
         "ci_high": float(high),
         "n_groups": int(unique_groups.size),
         "n_seeds": int(len(aligned)),
+        "seed_ids": ",".join(str(int(value)) for value in sorted(aligned)),
         "n_resamples": int(n_resamples),
-        "confidence": confidence,
+        "confidence": float(confidence),
+        "interval_type": "patient cluster percentile bootstrap of seed averaged predictions",
         "seed_scores": {str(key): float(value) for key, value in seed_scores.items()},
     }
 
@@ -227,8 +229,10 @@ def cluster_bootstrap_seed_averaged_paired_macro_f1(
         "ci_high": float(high),
         "n_groups": int(unique_groups.size),
         "n_seeds": int(len(seeds)),
+        "seed_ids": ",".join(str(int(value)) for value in seeds),
         "n_resamples": int(n_resamples),
-        "confidence": confidence,
+        "confidence": float(confidence),
+        "interval_type": "patient cluster percentile bootstrap of seed averaged paired predictions",
     }
 
 
@@ -764,4 +768,123 @@ def cluster_seed_bootstrap_paired_accuracy_multiway(
         "n_resamples": int(n_resamples),
         "confidence": float(confidence),
         "interval_type": "paired crossed dyadic-patient and training-seed percentile bootstrap",
+    }
+
+
+def cluster_seed_averaged_monotonic_gap(
+    y_true,
+    predictions_a_by_window: dict,
+    predictions_b_by_window: dict,
+    groups,
+    windows,
+    labels=(0, 1, 2, 3),
+    n_resamples: int = 20000,
+    confidence: float = 0.9916666666666667,
+    seed: int = 0,
+) -> dict:
+    """Joint patient and seed bootstrap for monotonic paired model gaps across contexts.
+
+    The same patient resample and matched seed resample is reused across every
+    window and both models, preserving dependence in adjacent context contrasts.
+    """
+    y_true = np.asarray(y_true, dtype=np.int64)
+    groups = np.asarray(groups, dtype=str)
+    ordered_windows = tuple(float(value) for value in windows)
+    if (
+        y_true.ndim != 1 or groups.shape != y_true.shape
+        or len(ordered_windows) < 2
+        or tuple(sorted(set(ordered_windows))) != ordered_windows
+    ):
+        raise ValueError("Trend inputs need aligned targets, groups and ordered unique windows.")
+    if set(predictions_a_by_window) != set(ordered_windows) or set(
+        predictions_b_by_window
+    ) != set(ordered_windows):
+        raise ValueError("Both models must provide predictions for every registered window.")
+
+    seed_sets = []
+    aligned_a, aligned_b = {}, {}
+    for window in ordered_windows:
+        a, b = predictions_a_by_window[window], predictions_b_by_window[window]
+        if not a or set(a) != set(b):
+            raise ValueError(f"Both models need the same non-empty seed set at {window:g}s.")
+        seed_sets.append(set(a))
+        aligned_a[window], aligned_b[window] = {}, {}
+        for run_seed in a:
+            pa = np.asarray(a[run_seed], dtype=np.int64)
+            pb = np.asarray(b[run_seed], dtype=np.int64)
+            if pa.shape != y_true.shape or pb.shape != y_true.shape:
+                raise ValueError(f"Prediction shape mismatch at {window:g}s for seed {run_seed}.")
+            aligned_a[window][int(run_seed)] = pa
+            aligned_b[window][int(run_seed)] = pb
+    if any(values != seed_sets[0] for values in seed_sets[1:]):
+        raise ValueError("The same complete training seed set is required at every window.")
+    seeds = tuple(sorted(int(value) for value in seed_sets[0]))
+    if len(seeds) < 2:
+        raise ValueError("At least two matched training seeds are required.")
+    if n_resamples < 1 or not 0.0 < confidence < 1.0:
+        raise ValueError("Require positive resamples and confidence strictly between zero and one.")
+
+    unique_groups = np.unique(groups)
+    if unique_groups.size < 2:
+        raise ValueError("At least two independent patient groups are required.")
+    indices = {group: np.flatnonzero(groups == group) for group in unique_groups}
+
+    def calculate_gaps(selected, sampled_seeds):
+        gaps = []
+        for window in ordered_windows:
+            score_a = np.mean([
+                f1_score(
+                    y_true[selected], aligned_a[window][run_seed][selected],
+                    labels=list(labels), average="macro", zero_division=0,
+                )
+                for run_seed in sampled_seeds
+            ])
+            score_b = np.mean([
+                f1_score(
+                    y_true[selected], aligned_b[window][run_seed][selected],
+                    labels=list(labels), average="macro", zero_division=0,
+                )
+                for run_seed in sampled_seeds
+            ])
+            gaps.append(float(score_a - score_b))
+        return np.asarray(gaps, dtype=np.float64)
+
+    point_gaps = calculate_gaps(np.arange(len(y_true), dtype=np.int64), seeds)
+    point_adjacent = np.diff(point_gaps)
+    rng = np.random.default_rng(seed)
+    gap_samples = np.empty((n_resamples, len(ordered_windows)), dtype=np.float64)
+    adjacent_samples = np.empty((n_resamples, len(ordered_windows) - 1), dtype=np.float64)
+    minimum_adjacent = np.empty(n_resamples, dtype=np.float64)
+    for iteration in range(n_resamples):
+        sampled_groups = rng.choice(unique_groups, size=len(unique_groups), replace=True)
+        selected = np.concatenate([indices[group] for group in sampled_groups])
+        sampled_seeds = rng.choice(seeds, size=len(seeds), replace=True)
+        gaps = calculate_gaps(selected, sampled_seeds)
+        adjacent = np.diff(gaps)
+        gap_samples[iteration] = gaps
+        adjacent_samples[iteration] = adjacent
+        minimum_adjacent[iteration] = float(np.min(adjacent))
+
+    alpha = 1.0 - confidence
+    quantiles = [alpha / 2.0, 1.0 - alpha / 2.0]
+    gap_bounds = np.quantile(gap_samples, quantiles, axis=0)
+    adjacent_bounds = np.quantile(adjacent_samples, quantiles, axis=0)
+    trend_bounds = np.quantile(minimum_adjacent, quantiles)
+    return {
+        "windows_seconds": list(ordered_windows),
+        "window_gaps": point_gaps.tolist(),
+        "window_gap_ci_low": gap_bounds[0].astype(float).tolist(),
+        "window_gap_ci_high": gap_bounds[1].astype(float).tolist(),
+        "adjacent_differences": point_adjacent.tolist(),
+        "adjacent_ci_low": adjacent_bounds[0].astype(float).tolist(),
+        "adjacent_ci_high": adjacent_bounds[1].astype(float).tolist(),
+        "minimum_adjacent_difference": float(np.min(point_adjacent)),
+        "minimum_adjacent_ci_low": float(trend_bounds[0]),
+        "minimum_adjacent_ci_high": float(trend_bounds[1]),
+        "n_groups": int(unique_groups.size),
+        "n_seeds": int(len(seeds)),
+        "seed_ids": ",".join(str(value) for value in seeds),
+        "n_resamples": int(n_resamples),
+        "confidence": float(confidence),
+        "interval_type": "joint paired crossed patient and training seed percentile bootstrap of adjacent context gap differences",
     }
