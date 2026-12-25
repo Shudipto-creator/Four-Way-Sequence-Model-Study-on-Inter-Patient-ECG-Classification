@@ -31,8 +31,8 @@ def main() -> None:
     context = load_supplemental_context(
         args.config, args.supplemental_config, require_g1=True, require_rr=True
     )
-    read_supplemental_gate(context, "G2_capacity")
-    read_supplemental_gate(context, "G3_overfit")
+    read_supplemental_gate(context, "G2_capacity", expected_status="PASS")
+    read_supplemental_gate(context, "G3_overfit", expected_status="PASS")
 
     base = context["base_config"]
     train_cfg = base["training"]

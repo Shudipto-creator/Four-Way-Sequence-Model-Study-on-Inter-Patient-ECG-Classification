@@ -13,6 +13,7 @@ from ecgstudy.stats import cluster_seed_bootstrap_paired_macro_f1, verify_predic
 from ecgstudy.supplemental import (
     load_supplemental_context,
     read_supplemental_gate,
+    read_supplemental_g4_approval,
     supplemental_root,
     validate_supplemental_learning_rate_payload,
 )
@@ -154,12 +155,14 @@ def analyze_supplemental(base_config_path, supplemental_config_path, n_resamples
     if len(seeds) != 5:
         raise RuntimeError("A16 requires all five registered training seeds.")
     gate_names = ("G2_capacity", "G3_overfit", "G4_approval", "G5_learning_rates")
-    gates = {}
-    for name in gate_names:
-        expected = "PASS" if name in {"G2_capacity", "G3_overfit"} else (
-            "approved_after_measured_budget_review" if name == "G4_approval" else "validation_selected"
-        )
-        gates[name] = read_supplemental_gate(context, name, expected_status=expected)
+    gates = {
+        "G2_capacity": read_supplemental_gate(context, "G2_capacity", expected_status="PASS"),
+        "G3_overfit": read_supplemental_gate(context, "G3_overfit", expected_status="PASS"),
+        "G4_approval": read_supplemental_g4_approval(context),
+        "G5_learning_rates": read_supplemental_gate(
+            context, "G5_learning_rates", expected_status="validation_selected"
+        ),
+    }
     validate_supplemental_learning_rate_payload(context, gates["G5_learning_rates"])
     if gates["G5_learning_rates"].get("test_records_touched") is not False:
         raise RuntimeError("Learning rate selection touched test records.")

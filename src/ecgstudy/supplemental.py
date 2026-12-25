@@ -623,6 +623,30 @@ def read_supplemental_gate(
     return report
 
 
+def read_supplemental_g4_approval(context: dict) -> dict:
+    """Require the approval to reference the exact measured G4 report."""
+    approval = read_supplemental_gate(
+        context,
+        "G4_approval",
+        expected_status="approved_after_measured_budget_review",
+    )
+    measured_path = gate_report_path(context, "G4_compute")
+    if not measured_path.is_file():
+        raise FileNotFoundError(f"Supplemental G4 measurement report is missing: {measured_path}")
+    measured = read_supplemental_gate(
+        context, "G4_compute", expected_status="measured_not_approved"
+    )
+    if approval.get("g4_compute_report_sha256") != sha256_file(measured_path):
+        raise RuntimeError(
+            "Supplemental G4 approval refers to an older measurement report. Reapprove the current report."
+        )
+    if approval.get("approved_by_source_revision") != context["git_commit"]:
+        raise RuntimeError("Supplemental G4 approval was written by a different source revision.")
+    if approval.get("test_records_touched") is not False:
+        raise RuntimeError("Supplemental G4 approval claims test data were accessed.")
+    return approval
+
+
 def build_supplemental_dataset(
     context: dict,
     model_name: str,

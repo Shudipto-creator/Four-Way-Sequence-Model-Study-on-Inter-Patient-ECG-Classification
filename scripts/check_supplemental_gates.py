@@ -7,6 +7,7 @@ import json
 from ecgstudy.supplemental import (
     load_supplemental_context,
     read_supplemental_gate,
+    read_supplemental_g4_approval,
     validate_supplemental_learning_rate_payload,
     supplemental_context_keys,
     supplemental_reference_window,
@@ -24,10 +25,7 @@ def main() -> None:
     )
     g2 = read_supplemental_gate(context, "G2_capacity", expected_status="PASS")
     g3 = read_supplemental_gate(context, "G3_overfit", expected_status="PASS")
-    g4 = read_supplemental_gate(
-        context, "G4_approval",
-        expected_status="approved_after_measured_budget_review",
-    )
+    g4 = read_supplemental_g4_approval(context)
     g5 = read_supplemental_gate(
         context, "G5_learning_rates", expected_status="validation_selected"
     )

@@ -22,6 +22,7 @@ from ecgstudy.supplemental import (
     build_supplemental_model_for_context,
     load_supplemental_context,
     read_supplemental_gate,
+    read_supplemental_g4_approval,
     supplemental_context_keys,
     supplemental_reference_window,
     supplemental_root,
@@ -116,10 +117,7 @@ def main() -> None:
     label = _condition_label(context, args.model, args.window)
     read_supplemental_gate(context, "G2_capacity", expected_status="PASS")
     read_supplemental_gate(context, "G3_overfit", expected_status="PASS")
-    g4 = read_supplemental_gate(
-        context, "G4_approval",
-        expected_status="approved_after_measured_budget_review",
-    )
+    g4 = read_supplemental_g4_approval(context)
     g5 = read_supplemental_gate(
         context, "G5_learning_rates", expected_status="validation_selected"
     )
@@ -147,6 +145,7 @@ def main() -> None:
         "base_config_sha256": context["base_config_sha256"],
         "supplemental_config_sha256": context["supplemental_config_sha256"],
         "rr_feature_metadata_sha256": context["rr_feature_metadata_sha256"],
+        "g1_approval_sha256": context["g1_approval_sha256"],
         "g2_capacity_sha256": sha256_file(
             root / "gates" / "G2_capacity.json"
         ),

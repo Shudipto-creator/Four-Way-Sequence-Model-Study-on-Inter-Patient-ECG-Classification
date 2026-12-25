@@ -6,11 +6,13 @@ import json
 
 from ecgstudy.supplemental import (
     calculate_supplemental_upper_bounds,
+    gate_report_path,
     load_supplemental_context,
     read_supplemental_gate,
+    supplemental_context_keys,
     write_supplemental_gate,
 )
-from ecgstudy.utils import get_hardware_info, utc_timestamp
+from ecgstudy.utils import sha256_file, utc_timestamp
 
 
 def main() -> None:
@@ -32,6 +34,7 @@ def main() -> None:
     measured = read_supplemental_gate(
         context, "G4_compute", expected_status="measured_not_approved"
     )
+    g4_compute_path = gate_report_path(context, "G4_compute")
     hardware = measured.get("hardware", {})
     gpu_name = str(hardware.get("gpu", "")).strip()
     if not gpu_name or gpu_name.upper() == "CPU":
@@ -41,7 +44,7 @@ def main() -> None:
     if tuple(measured.get("models", ())) != context["models"]:
         raise ValueError("G4 timing report does not contain the exact registered model set.")
     if measured.get("contexts_by_model") != {
-        name: list(__import__("ecgstudy.supplemental", fromlist=["supplemental_context_keys"]).supplemental_context_keys(context, name))
+        name: list(supplemental_context_keys(context, name))
         for name in context["models"]
     }:
         raise ValueError("G4 timing context map differs from the supplemental configuration.")
@@ -59,9 +62,7 @@ def main() -> None:
         "approval_reason": reason,
         "approved_by_source_revision": context["git_commit"],
         "measured_report_timestamp": measured.get("timestamp"),
-        "measured_report_sha256": __import__("hashlib").sha256(
-            json.dumps(measured, sort_keys=True, separators=(",", ":")).encode("utf-8")
-        ).hexdigest(),
+        "g4_compute_report_sha256": sha256_file(g4_compute_path),
         "max_epochs": int(base_training["max_epochs"]),
         "seed_count": len(context["seeds"]),
         "learning_rate_count": len(context["learning_rate_grid"]),
