@@ -183,3 +183,12 @@ No performance value, confidence interval, fitted slope, or figure derived from 
 **Interpretation.** RR only is an annotation assisted oracle control that includes future RR information. It is offline and non causal, and must not be represented as a deployable real time classifier. All supplemental pairwise comparisons are exploratory and report the parameter count of both models.
 
 **Effect.** The run identifiers, ledger, checkpoint paths, profiling table, and analysis script use the context independent label for RR only. No empirical training is launched by this amendment.
+
+
+## Amendment A19, 2026-12-25: require complete Tier A primary evidence before supplemental cross model analysis
+
+**Issue.** The supplemental analysis compares the three supplemental controls against each of the four primary sequence models across four waveform contexts and five training seeds. Reduced Tier B and Tier C primary runs contain only three seeds and fewer waveform contexts. An unconditional supplemental matrix call could start the 45 supplemental fits and fail only later when the analysis discovers that primary prediction archives are missing.
+
+**Decision.** Before any supplemental fit, the matrix runner validates the complete primary Tier A evidence set: four primary model families, all four registered waveform contexts, all five registered training seeds, exactly 80 run records, current source and configuration provenance, complete prediction counts, and identical held out beat labels and record, sample and subject identities across all primary prediction archives. The validation is read only and exits before supplemental training. The top level orchestration invokes the combined supplemental matrix only for Tier A. Tier B and Tier C explicitly skip this combined supplemental comparison analysis.
+
+**Effect.** This prevents reduced primary tiers from generating a partially supported supplemental comparison table or wasting compute on 45 supplemental fits that cannot be compared with the full primary matrix. Supplemental comparisons remain exploratory and separate from the primary confirmatory hypotheses. No empirical training or test evaluation is performed by this amendment.

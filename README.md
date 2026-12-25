@@ -186,7 +186,7 @@ Run the final supplemental matrix with:
 bash scripts/run_supplemental_matrix.sh configs/base.yaml configs/supplemental.yaml
 ```
 
-The matrix contains 40 waveform runs, two models across four contexts and five seeds, plus five RR only runs, one per seed. RR only receives no waveform and is fitted once at the three second reference. Its same predictions are reused in comparisons at all four waveform contexts. This gives 45 unique fitted runs, not 60. The matrix writes to a separate supplemental result area and ledger. The comparisons are exploratory and do not change the primary hypotheses.
+The matrix contains 40 waveform runs, two models across four contexts and five seeds, plus five RR only runs, one per seed. RR only receives no waveform and is fitted once at the three second reference. Its same predictions are reused in comparisons at all four waveform contexts. This gives 45 unique fitted runs, not 60. Before any supplemental fit, the runner verifies all 80 primary Tier A runs, their artifact hashes, and exact held out beat identities. The top level runner launches this combined matrix only for Tier A. Tier B and Tier C skip it because they do not contain all four windows and five seeds. The matrix writes to a separate supplemental result area and ledger. The comparisons are exploratory and do not change the primary hypotheses.
 
 RR features include future annotation timing. RR based results are offline, annotation assisted oracle controls, not causal or deployable real time models. The supplemental models are not parameter matched to the four primary models, so every comparison reports model capacity and no causal claim is made about architecture components.
 

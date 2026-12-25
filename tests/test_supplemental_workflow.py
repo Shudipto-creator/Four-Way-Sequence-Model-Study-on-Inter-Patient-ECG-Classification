@@ -155,3 +155,23 @@ def test_supplemental_runner_defines_one_ledger_append_helper():
         for node in module.body
     )
     assert helper_count == 1
+
+
+def test_supplemental_matrix_validates_primary_tier_a_before_training():
+    script = Path(__file__).resolve().parents[1] / "scripts" / "run_supplemental_matrix.sh"
+    source = script.read_text(encoding="utf-8")
+    validate = source.index("--validate-primary-only")
+    first_fit = source.index("scripts/run_supplemental.py")
+    assert validate < first_fit
+
+
+def test_top_level_runner_skips_supplemental_matrix_for_reduced_tiers():
+    script = Path(__file__).resolve().parents[1] / "scripts" / "run_all.sh"
+    source = script.read_text(encoding="utf-8")
+    call = 'bash scripts/run_supplemental_matrix.sh "$CONFIG" "configs/supplemental.yaml"'
+    assert source.count(call) == 1
+    start = source.index('if [[ "$TIER" == "A" ]]; then', source.index("run_registered_ablation_matrix.py"))
+    call_index = source.index(call)
+    else_index = source.index("else", call_index)
+    end_index = source.index("fi", else_index)
+    assert start < call_index < else_index < end_index

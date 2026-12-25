@@ -209,7 +209,12 @@ fi
 if [[ "$TIER" != "C" ]]; then
   python scripts/run_registered_ablation_matrix.py --config "$CONFIG" --tier "$TIER" --seeds "${SEEDS[@]}"
 fi
-bash scripts/run_supplemental_matrix.sh "$CONFIG" "configs/supplemental.yaml"
+if [[ "$TIER" == "A" ]]; then
+  bash scripts/run_supplemental_matrix.sh "$CONFIG" "configs/supplemental.yaml"
+else
+  echo "Skipping supplemental comparisons for reduced tiers."
+  echo "The combined analysis requires the complete Tier A primary matrix with four windows and five seeds."
+fi
 python scripts/statistical_analysis.py --results "$RESULTS_ROOT"
 python scripts/analyze_ablations.py --results "$RESULTS_ROOT"
 python scripts/analyze_probe.py --results "$RESULTS_ROOT"

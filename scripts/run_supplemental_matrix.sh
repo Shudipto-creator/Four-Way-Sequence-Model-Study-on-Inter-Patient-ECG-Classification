@@ -7,6 +7,11 @@ SUPPLEMENTAL_CONFIG="${2:-configs/supplemental.yaml}"
 python scripts/check_supplemental_gates.py \
   --config "$CONFIG" \
   --supplemental-config "$SUPPLEMENTAL_CONFIG"
+# Validate all primary Tier A archives and beat identities before any supplemental fit.
+python scripts/analyze_supplemental.py \
+  --config "$CONFIG" \
+  --supplemental-config "$SUPPLEMENTAL_CONFIG" \
+  --validate-primary-only
 
 WINDOWS=(0.8 3 6 12)
 SEEDS=(0 1 2 3 4)
