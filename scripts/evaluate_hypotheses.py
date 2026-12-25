@@ -641,11 +641,15 @@ def main():
     # H5(a) and H5(b): paired probe ablations.
     if probe.empty:
         for hypothesis, title in (
-            ("H5a", "Exploratory paired difference, full hybrid versus Transformer on the synthetic probe"),
+            ("H5a", "At every registered distance, full Hybrid accuracy is non-inferior to full Transformer within 0.05"),
             ("H5b", "Local only hybrid does not beat Mamba on long-distance recall"),
         ):
-            rows.append(verdict("not_evaluated", "No paired subject clustered probe comparisons are available. H5a has no equivalence or non inferiority verdict.",
-                                hypothesis, title))
+            rows.append(verdict(
+                "not_evaluated",
+                "No paired crossed dyadic-patient and training-seed probe comparisons are available.",
+                hypothesis,
+                title,
+            ))
     else:
         evaluation_cfg = config.get("evaluation", {})
         status, evidence = h5a_noninferiority_verdict(
