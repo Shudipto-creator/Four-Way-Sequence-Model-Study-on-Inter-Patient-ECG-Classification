@@ -132,3 +132,33 @@ def test_supplemental_learning_rate_payload_enforces_lower_rate_tie_break():
     payload["models"]["rr_only"]["learning_rate"] = 0.001
     with pytest.raises(ValueError, match="lower learning rate"):
         validate_supplemental_learning_rate_payload(context, payload)
+
+
+def test_supplemental_model_architecture_is_loaded_from_supplemental_config():
+    from ecgstudy.supplemental import build_supplemental_model_for_context
+
+    context = {
+        "models": SUPPLEMENTAL_MODEL_NAMES,
+        "primary_classes": ("N", "S", "V", "F"),
+        "base_config": {
+            "model": {
+                "d_model": 128,
+                "patch_size": 8,
+                "dropout": 0.1,
+            }
+        },
+        "supplemental_config": {
+            "model": {
+                "d_model": 64,
+                "patch_size": 16,
+                "dropout": 0.2,
+                "branch_channels": 16,
+                "kernels": [5, 11, 21],
+                "residual_layers": 3,
+            }
+        },
+    }
+    model = build_supplemental_model_for_context(context, "multiscale_cnn")
+    assert model.encoder.patch_size == 16
+    assert model.encoder.branch_kernels == (5, 11, 21)
+    assert model.encoder.output_norm.normalized_shape == (64,)

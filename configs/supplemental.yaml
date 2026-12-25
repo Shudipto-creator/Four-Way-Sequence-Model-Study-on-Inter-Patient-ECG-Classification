@@ -12,3 +12,11 @@ g3:
   learning_rate: 0.001
   target_accuracy: 0.98
   consecutive_epochs: 3
+
+model:
+  d_model: 128
+  patch_size: 8
+  dropout: 0.1
+  branch_channels: 32
+  kernels: [7, 15, 31]
+  residual_layers: 2

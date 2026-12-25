@@ -5,6 +5,7 @@ import argparse
 from pathlib import Path
 
 from ecgstudy.data.rr_splits import prepare_rr_feature_artifacts
+from ecgstudy.experiment import validate_g1_data_approval
 from ecgstudy.utils import load_yaml, sha256_file
 
 
@@ -21,6 +22,7 @@ def main() -> None:
     protocol = str(config.get("protocol", "strict_subject"))
     processed_dir = Path(config["paths"]["processed_data"])
     index_path = processed_dir / f"mitbih_index_{protocol}.csv"
+    validate_g1_data_approval(args.config, config, index_path)
     output_dir = processed_dir / "rr_features"
     metadata = prepare_rr_feature_artifacts(
         index_path=index_path,

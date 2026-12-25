@@ -234,9 +234,14 @@ def build_supplemental_model_for_context(
     context: dict[str, Any],
     model_name: str,
 ):
+    model_config = dict(context["base_config"])
+    model_config["model"] = dict(context["base_config"]["model"])
+    supplemental_model_config = context.get("supplemental_config", {}).get("model")
+    if supplemental_model_config is not None:
+        model_config["model"]["supplemental"] = dict(supplemental_model_config)
     return build_supplemental_model(
         model_name,
-        context["base_config"],
+        model_config,
         input_channels=1,
         num_classes=len(context["primary_classes"]),
     )
