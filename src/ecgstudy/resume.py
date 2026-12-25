@@ -21,6 +21,14 @@ def config_fingerprint(config: dict) -> str:
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 def validate_completed_run(
     results_root: str | Path,
     run_id: str,
@@ -134,6 +142,23 @@ def validate_completed_run(
         raise RuntimeError(
             f"Completed ledger row has no prediction archive: {artifact_paths['predictions']}"
         )
+
+    for label, path, metadata_key in (
+        ("checkpoint", checkpoint_path, "checkpoint_sha256"),
+        ("history", history_path, "history_sha256"),
+        ("predictions", artifact_paths["predictions"], "predictions_sha256"),
+    ):
+        expected_hash = metadata.get(metadata_key)
+        if (
+            not isinstance(expected_hash, str)
+            or len(expected_hash) != 64
+            or any(character not in "0123456789abcdef" for character in expected_hash)
+        ):
+            raise RuntimeError(
+                f"Run metadata lacks a valid {label} artifact hash for {run_id}."
+            )
+        if _sha256_file(path) != expected_hash:
+            raise RuntimeError(f"{label.capitalize()} artifact hash mismatch for {run_id}.")
 
     try:
         history = pd.read_csv(history_path)

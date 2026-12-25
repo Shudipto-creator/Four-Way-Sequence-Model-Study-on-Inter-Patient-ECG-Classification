@@ -5,6 +5,7 @@ import pandas as pd
 import pytest
 
 from ecgstudy.resume import config_fingerprint, validate_completed_run
+from ecgstudy.utils import sha256_file
 
 
 def make_completed_run(root, run_id="mitbih_bilstm_3s_seed0_strict_subject_full",
@@ -17,18 +18,6 @@ def make_completed_run(root, run_id="mitbih_bilstm_3s_seed0_strict_subject_full"
     history = root / "history" / f"{run_id}.csv"
     pd.DataFrame({"epoch": [1, 2], "val_macro_f1": [0.2, 0.3]}).to_csv(history, index=False)
 
-    metadata = {
-        "run_id": run_id,
-        "git_commit": commit,
-        "config_sha256": config_hash,
-        "protocol": "strict_subject",
-        "test_records": [100, 103],
-        "test_examples": 4,
-        "checkpoint": str(checkpoint),
-        "history": str(history),
-    }
-    (root / "metadata" / f"{run_id}.json").write_text(json.dumps(metadata), encoding="utf-8")
-
     y = np.asarray([0, 1, 2, 3], dtype=np.int64)
     probabilities = np.eye(4, dtype=np.float32)
     np.savez_compressed(
@@ -39,6 +28,23 @@ def make_completed_run(root, run_id="mitbih_bilstm_3s_seed0_strict_subject_full"
         records=np.asarray([100, 100, 103, 103], dtype=np.int64),
         samples=np.asarray([10, 20, 30, 40], dtype=np.int64),
         subject_groups=np.asarray(["p100", "p100", "p103", "p103"]),
+    )
+    predictions = root / "preds" / f"{run_id}.npz"
+    metadata = {
+        "run_id": run_id,
+        "git_commit": commit,
+        "config_sha256": config_hash,
+        "protocol": "strict_subject",
+        "test_records": [100, 103],
+        "test_examples": 4,
+        "checkpoint": str(checkpoint),
+        "history": str(history),
+        "checkpoint_sha256": sha256_file(checkpoint),
+        "history_sha256": sha256_file(history),
+        "predictions_sha256": sha256_file(predictions),
+    }
+    (root / "metadata" / f"{run_id}.json").write_text(
+        json.dumps(metadata), encoding="utf-8"
     )
     pd.DataFrame([{
         "run_id": run_id,
@@ -93,6 +99,10 @@ def test_corrupt_prediction_identity_is_rejected(tmp_path):
         values = {key: data[key] for key in data.files}
     values["samples"] = np.asarray([10, 10, 30, 40], dtype=np.int64)
     np.savez_compressed(archive, **values)
+    metadata_path = tmp_path / "metadata" / f"{run_id}.json"
+    metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+    metadata["predictions_sha256"] = sha256_file(archive)
+    metadata_path.write_text(json.dumps(metadata), encoding="utf-8")
     with pytest.raises(RuntimeError, match="duplicate beat identities"):
         validate_completed_run(tmp_path, run_id, "abc123", "cfg123")
 
@@ -104,6 +114,10 @@ def test_corrupt_prediction_probabilities_are_rejected(tmp_path):
         values = {key: data[key] for key in data.files}
     values["probabilities"] = np.zeros((4, 4), dtype=np.float32)
     np.savez_compressed(archive, **values)
+    metadata_path = tmp_path / "metadata" / f"{run_id}.json"
+    metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+    metadata["predictions_sha256"] = sha256_file(archive)
+    metadata_path.write_text(json.dumps(metadata), encoding="utf-8")
     with pytest.raises(RuntimeError, match="do not sum to one"):
         validate_completed_run(tmp_path, run_id, "abc123", "cfg123")
 
@@ -158,6 +172,10 @@ def test_truncated_prediction_archive_is_not_safe_to_resume(tmp_path):
     for key in ("y_true", "y_pred", "probabilities", "records", "samples", "subject_groups"):
         values[key] = values[key][:3]
     np.savez_compressed(archive, **values)
+    metadata_path = tmp_path / "metadata" / f"{run_id}.json"
+    metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+    metadata["predictions_sha256"] = sha256_file(archive)
+    metadata_path.write_text(json.dumps(metadata), encoding="utf-8")
     with pytest.raises(RuntimeError, match="contains 3 beat rows, expected 4"):
         validate_completed_run(tmp_path, run_id, "abc123", "cfg123")
 
@@ -169,4 +187,36 @@ def test_resume_rejects_metadata_without_expected_test_count(tmp_path):
     metadata.pop("test_examples")
     path.write_text(json.dumps(metadata), encoding="utf-8")
     with pytest.raises(RuntimeError, match="expected test example count"):
+        validate_completed_run(tmp_path, run_id, "abc123", "cfg123")
+
+
+
+@pytest.mark.parametrize(
+    "filename,metadata_key",
+    [
+        ("checkpoint", "checkpoint_sha256"),
+        ("history", "history_sha256"),
+        ("predictions", "predictions_sha256"),
+    ],
+)
+def test_completed_run_rejects_artifact_hash_mismatch(tmp_path, filename, metadata_key):
+    run_id = make_completed_run(tmp_path)
+    if filename == "checkpoint":
+        path = tmp_path / "checkpoints" / f"{run_id}.pt"
+    elif filename == "history":
+        path = tmp_path / "history" / f"{run_id}.csv"
+    else:
+        path = tmp_path / "preds" / f"{run_id}.npz"
+    path.write_bytes(path.read_bytes() + b"tampered")
+    with pytest.raises(RuntimeError, match=f"{filename.capitalize()} artifact hash mismatch"):
+        validate_completed_run(tmp_path, run_id, "abc123", "cfg123")
+
+
+def test_completed_run_requires_all_three_artifact_hashes(tmp_path):
+    run_id = make_completed_run(tmp_path)
+    path = tmp_path / "metadata" / f"{run_id}.json"
+    metadata = json.loads(path.read_text(encoding="utf-8"))
+    metadata.pop("predictions_sha256")
+    path.write_text(json.dumps(metadata), encoding="utf-8")
+    with pytest.raises(RuntimeError, match="lacks a valid predictions artifact hash"):
         validate_completed_run(tmp_path, run_id, "abc123", "cfg123")

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import itertools
+import json
 from pathlib import Path
 
 import numpy as np
@@ -16,7 +17,9 @@ from ecgstudy.stats import (
     fit_loglog_slope,
     verify_prediction_alignment,
 )
-from ecgstudy.utils import get_git_commit, load_yaml, utc_timestamp, validate_artifact_revision
+from ecgstudy.utils import (
+    get_git_commit, load_yaml, sha256_file, utc_timestamp, validate_artifact_revision,
+)
 
 
 def load_prediction(path: Path):
@@ -34,6 +37,38 @@ def load_prediction(path: Path):
             "records": archive["records"].astype(np.int64),
             "samples": archive["samples"].astype(np.int64),
         }
+
+
+def load_prediction_for_run(results_root: Path, row: pd.Series) -> dict:
+    """Load a primary prediction archive only when run metadata and its hash agree."""
+    run_id = str(row["run_id"])
+    metadata_path = results_root / "metadata" / f"{run_id}.json"
+    if not metadata_path.is_file():
+        raise FileNotFoundError(f"Missing run metadata for completed run {run_id}: {metadata_path}")
+    try:
+        metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise RuntimeError(f"Invalid run metadata for {run_id}: {exc}") from exc
+
+    expected_identity = {
+        "run_id": run_id,
+        "git_commit": str(row["git_commit"]),
+        "config_sha256": str(row["config_sha256"]),
+        "protocol": str(row["protocol"]),
+    }
+    for field, expected in expected_identity.items():
+        if metadata.get(field) != expected:
+            raise RuntimeError(
+                f"Primary run metadata {field} mismatch for {run_id}."
+            )
+
+    prediction_path = results_root / "preds" / f"{run_id}.npz"
+    expected_hash = metadata.get("predictions_sha256")
+    if not isinstance(expected_hash, str) or sha256_file(prediction_path) != expected_hash:
+        raise RuntimeError(
+            f"Primary prediction archive hash mismatch or missing hash for {run_id}."
+        )
+    return load_prediction(prediction_path)
 
 
 def verify_aligned(reference: dict, candidate: dict, context: str):
@@ -99,7 +134,7 @@ def main():
         by_model = {}
         for _, row in group.iterrows():
             model_name = str(row["model"])
-            prediction = load_prediction(prediction_root / f"{row['run_id']}.npz")
+            prediction = load_prediction_for_run(root, row)
             if model_name in by_model:
                 raise ValueError(f"Duplicate full model rows for {group_key}, {model_name}")
             by_model[model_name] = prediction

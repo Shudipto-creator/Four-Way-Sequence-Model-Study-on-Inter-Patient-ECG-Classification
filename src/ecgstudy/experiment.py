@@ -397,7 +397,8 @@ def run_mitbih_condition(
         index_path, signal_dir, "test", window_seconds, data_cfg["sampling_rate"],
         include_classes=primary_classes,
     )
-    write_json_atomic(results_dir / "metadata" / f"{run_id}.json", {
+    metadata_path = results_dir / "metadata" / f"{run_id}.json"
+    run_metadata = {
         "run_id": run_id, "git_commit": get_git_commit(), "config_sha256": config_hash,
         "base_config_sha256": base_config_hash,
         "config_path": str(config_path), "override_path": str(override_path) if override_path else None,
@@ -410,12 +411,20 @@ def run_mitbih_condition(
         "training": trained, "hardware": hardware,
         "mamba_impl": effective_mamba_impl,
         "checkpoint": str(checkpoint_path), "history": str(history_path),
-    })
+    }
+    write_json_atomic(metadata_path, run_metadata)
     test_loader = DataLoader(test_ds, batch_size=batch_size, shuffle=False)
     metrics, outputs = evaluate_classifier(
         model, test_loader, trainer.device, require_beat_identity=True
     )
-    save_predictions(Path(results_dir) / "preds" / f"{run_id}.npz", outputs)
+    predictions_path = Path(results_dir) / "preds" / f"{run_id}.npz"
+    save_predictions(predictions_path, outputs)
+    run_metadata.update({
+        "checkpoint_sha256": sha256_file(checkpoint_path),
+        "history_sha256": sha256_file(history_path),
+        "predictions_sha256": sha256_file(predictions_path),
+    })
+    write_json_atomic(metadata_path, run_metadata)
     patch = int(model_cfg.get("patch_size", 8))
     length_samples = int(round(window_seconds * data_cfg["sampling_rate"]))
     f1, precision, recall = metrics["f1"], metrics["precision"], metrics["recall"]

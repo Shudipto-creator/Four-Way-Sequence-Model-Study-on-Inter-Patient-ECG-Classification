@@ -72,6 +72,11 @@ def _load_primary(context, model, window, seed):
     if int(metadata.get("test_examples", -1)) <= 0:
         raise RuntimeError(f"Primary run has no recorded test example count: {run_id}")
     predictions_path = root / "preds" / f"{run_id}.npz"
+    if (
+        not isinstance(metadata.get("predictions_sha256"), str)
+        or sha256_file(predictions_path) != metadata["predictions_sha256"]
+    ):
+        raise RuntimeError(f"Primary prediction archive hash mismatch for {run_id}")
     predictions = _load_npz(predictions_path)
     if len(predictions["y_true"]) != int(metadata["test_examples"]):
         raise RuntimeError(f"Primary prediction archive is incomplete: {run_id}")

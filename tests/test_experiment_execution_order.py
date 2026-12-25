@@ -195,6 +195,14 @@ def test_synthetic_mitbih_runner_builds_test_loader_after_validation_checkpoint(
     ]
     assert result["metrics"]["support"] == {"N": 2, "S": 2, "V": 2, "F": 2}
     run_id = result["run_id"]
-    assert (results_dir / "preds" / f"{run_id}.npz").is_file()
-    assert (results_dir / "metadata" / f"{run_id}.json").is_file()
-    assert (Path("checkpoints") / f"{run_id}.pt").is_file()
+    prediction_path = results_dir / "preds" / f"{run_id}.npz"
+    metadata_path = results_dir / "metadata" / f"{run_id}.json"
+    checkpoint_path = Path("checkpoints") / f"{run_id}.pt"
+    history_path = results_dir / "history" / f"{run_id}.csv"
+    assert prediction_path.is_file()
+    assert metadata_path.is_file()
+    assert checkpoint_path.is_file()
+    metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+    assert metadata["predictions_sha256"] == sha256_file(prediction_path)
+    assert metadata["checkpoint_sha256"] == sha256_file(checkpoint_path)
+    assert metadata["history_sha256"] == sha256_file(history_path)
