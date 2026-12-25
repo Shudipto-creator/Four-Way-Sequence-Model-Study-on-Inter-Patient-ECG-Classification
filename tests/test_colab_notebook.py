@@ -99,7 +99,7 @@ def test_colab_notebook_pins_audited_four_class_source_revision():
         "".join(cell.get("source", [])) for cell in notebook["cells"]
     )
     code_text = "\n".join(code_cells(notebook))
-    expected_commit = "d46da47bbfc8757f2386ffcb9768216ef20fa03d6e100481fe72c187d23e1097"
+    expected_commit = "d347a58083d540d9fdc992b05ee7a5bbe95b270e1a270106d250f7ab3310ad41"
 
     assert f"`{expected_commit}`" in notebook_text
     assert f'SOURCE_REF = "{expected_commit}"' in code_text
