@@ -169,6 +169,7 @@ def main():
             crossed_rows.append({
                 "protocol": protocol, "window_s": window,
                 "model_a": model_a, "model_b": model_b,
+                "variant_a": "full", "variant_b": "full",
                 "seed_ids": ",".join(str(value) for value in matched_seeds),
                 **result, "timestamp": utc_timestamp(), "git_commit": get_git_commit(),
             })

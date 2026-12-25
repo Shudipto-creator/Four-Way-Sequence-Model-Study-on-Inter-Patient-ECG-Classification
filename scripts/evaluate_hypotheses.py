@@ -61,8 +61,8 @@ def h5c_noninferiority_verdict(
         return "not_evaluated", "No crossed patient and training-seed bootstrap results are available."
 
     required = {
-        "protocol", "window_s", "model_a", "model_b", "difference",
-        "ci_low", "ci_high", "seed_ids", "n_seeds", "interval_type",
+        "protocol", "window_s", "model_a", "model_b", "variant_a", "variant_b",
+        "difference", "ci_low", "ci_high", "seed_ids", "n_seeds", "interval_type",
         "confidence", "n_resamples",
     }
     missing = required - set(crossed.columns)
@@ -78,8 +78,18 @@ def h5c_noninferiority_verdict(
     data["family_a"] = data["model_a"].map(family)
     data["family_b"] = data["model_b"].map(family)
     selected = data.loc[
-        ((data["family_a"] == "hybrid") & (data["family_b"] == "mamba"))
-        | ((data["family_a"] == "mamba") & (data["family_b"] == "hybrid"))
+        (
+            (data["family_a"] == "hybrid")
+            & (data["family_b"] == "mamba")
+            & (data["variant_a"].astype(str) == "full")
+            & (data["variant_b"].astype(str) == "full")
+        )
+        | (
+            (data["family_a"] == "mamba")
+            & (data["family_b"] == "hybrid")
+            & (data["variant_a"].astype(str) == "full")
+            & (data["variant_b"].astype(str) == "full")
+        )
     ].copy()
     if selected.empty:
         return (

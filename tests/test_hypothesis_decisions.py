@@ -29,6 +29,8 @@ def crossed_row(
         "window_s": 12.0,
         "model_a": model_a,
         "model_b": model_b,
+        "variant_a": "full",
+        "variant_b": "full",
         "difference": (ci_low + ci_high) / 2,
         "ci_low": ci_low,
         "ci_high": ci_high,
@@ -195,3 +197,12 @@ def test_h5a_interval_excluding_zero_still_does_not_create_unregistered_ni_claim
     ])
     status, _ = h5a_descriptive_summary(probe)
     assert status == "exploratory_only"
+
+
+def test_h5c_rejects_non_full_model_variants():
+    row = crossed_row()
+    row["variant_a"] = "local_only"
+    status, _ = h5c_noninferiority_verdict(
+        pd.DataFrame([row]), [0, 1, 2, 3, 4], margin=0.01
+    )
+    assert status == "not_evaluated"
