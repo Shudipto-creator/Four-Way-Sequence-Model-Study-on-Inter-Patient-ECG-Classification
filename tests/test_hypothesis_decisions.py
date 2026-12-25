@@ -12,6 +12,7 @@ MODULE = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(MODULE)
 
 h5c_noninferiority_verdict = MODULE.h5c_noninferiority_verdict
+h5a_descriptive_summary = MODULE.h5a_descriptive_summary
 
 
 def crossed_row(
@@ -158,3 +159,39 @@ def test_h5c_rejects_duplicate_comparison_rows():
     )
     assert status == "not_evaluated"
     assert "exactly one" in evidence
+
+
+
+def test_h5a_zero_crossing_interval_is_never_equivalence_or_noninferiority():
+    probe = pd.DataFrame([
+        {
+            "model_a": "hybrid",
+            "variant_a": "full",
+            "model_b": "transformer",
+            "variant_b": "full",
+            "d_beats": 128,
+            "difference": 0.002,
+            "ci_low": -0.01,
+            "ci_high": 0.014,
+        }
+    ])
+    status, evidence = h5a_descriptive_summary(probe)
+    assert status == "exploratory_only"
+    assert "does not establish equivalence or non-inferiority" in evidence
+
+
+def test_h5a_interval_excluding_zero_still_does_not_create_unregistered_ni_claim():
+    probe = pd.DataFrame([
+        {
+            "model_a": "hybrid",
+            "variant_a": "full",
+            "model_b": "transformer",
+            "variant_b": "full",
+            "d_beats": 128,
+            "difference": 0.02,
+            "ci_low": 0.01,
+            "ci_high": 0.03,
+        }
+    ])
+    status, _ = h5a_descriptive_summary(probe)
+    assert status == "exploratory_only"

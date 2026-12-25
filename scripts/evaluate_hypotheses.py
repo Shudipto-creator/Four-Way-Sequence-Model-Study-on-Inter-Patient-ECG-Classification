@@ -188,6 +188,35 @@ def h5c_noninferiority_verdict(
     return status, evidence
 
 
+def h5a_descriptive_summary(probe: pd.DataFrame) -> tuple[str, str]:
+    """Describe the H5(a) probe contrast without making an unsupported NI claim."""
+    if probe.empty:
+        return "not_evaluated", "No paired subject-clustered probe comparisons are available."
+
+    full = probe.loc[
+        (probe["model_a"] == "hybrid") & (probe["variant_a"] == "full")
+        & (probe["model_b"] == "transformer") & (probe["variant_b"] == "full")
+    ].copy()
+    if full.empty:
+        return "not_evaluated", "Full hybrid and Transformer paired probe data are missing."
+
+    improved = full.loc[full["ci_low"] > 0]
+    worse = full.loc[full["ci_high"] < 0]
+    overlaps_zero = full.loc[
+        (full["ci_low"] <= 0) & (full["ci_high"] >= 0)
+    ]
+    evidence = (
+        "H5(a) is descriptive only. A confidence interval containing zero does not "
+        "establish equivalence or non-inferiority. No defensible task-specific "
+        "non-inferiority margin was registered for this synthetic diagnostic task. "
+        f"Intervals favoring hybrid: {improved['d_beats'].astype(int).tolist()}. "
+        f"Intervals favoring Transformer: {worse['d_beats'].astype(int).tolist()}. "
+        f"Intervals overlapping zero: {overlaps_zero['d_beats'].astype(int).tolist()}. "
+        f"Paired differences: {full[['d_beats','difference','ci_low','ci_high']].to_dict('records')}."
+    )
+    return "exploratory_only", evidence
+
+
 def result_rows():
     return []
 
@@ -421,28 +450,7 @@ def main():
             rows.append(verdict("not_evaluated", "No paired subject clustered probe comparisons are available. H5a has no equivalence or non inferiority verdict.",
                                 hypothesis, title))
     else:
-        full = probe.loc[
-            (probe["model_a"] == "hybrid") & (probe["variant_a"] == "full")
-            & (probe["model_b"] == "transformer") & (probe["variant_b"] == "full")
-        ]
-        if full.empty:
-            status, evidence = "not_evaluated", "Full hybrid and Transformer paired probe data are missing."
-        else:
-            improved = full.loc[full["ci_low"] > 0]
-            worse = full.loc[full["ci_high"] < 0]
-            overlaps_zero = full.loc[
-                (full["ci_low"] <= 0) & (full["ci_high"] >= 0)
-            ]
-            status = "exploratory_only"
-            evidence = (
-                "The original wording cannot be established by a confidence interval "
-                "that merely includes zero. No non-inferiority margin was justified for "
-                "this synthetic diagnostic task, so H5a is reported descriptively only. "
-                f"Intervals favoring hybrid: {improved['d_beats'].astype(int).tolist()}. "
-                f"Intervals favoring Transformer: {worse['d_beats'].astype(int).tolist()}. "
-                f"Intervals overlapping zero: {overlaps_zero['d_beats'].astype(int).tolist()}. "
-                f"Paired differences: {full[['d_beats','difference','ci_low','ci_high']].to_dict('records')}."
-            )
+        status, evidence = h5a_descriptive_summary(probe)
         rows.append(verdict(
             status, evidence, "H5a",
             "Exploratory paired difference, full hybrid versus Transformer on the probe",
