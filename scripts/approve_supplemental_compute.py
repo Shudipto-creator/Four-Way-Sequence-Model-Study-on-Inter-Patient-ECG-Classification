@@ -35,6 +35,14 @@ def main() -> None:
         context, "G4_compute", expected_status="measured_not_approved"
     )
     g4_compute_path = gate_report_path(context, "G4_compute")
+    g2_capacity_path = gate_report_path(context, "G2_capacity")
+    g3_overfit_path = gate_report_path(context, "G3_overfit")
+    g2_capacity_sha256 = sha256_file(g2_capacity_path)
+    g3_overfit_sha256 = sha256_file(g3_overfit_path)
+    if measured.get("g2_capacity_sha256") != g2_capacity_sha256:
+        raise RuntimeError("G4 measurement belongs to a stale G2 capacity report. Remeasure.")
+    if measured.get("g3_overfit_sha256") != g3_overfit_sha256:
+        raise RuntimeError("G4 measurement belongs to a stale G3 overfit report. Remeasure.")
     hardware = measured.get("hardware", {})
     gpu_name = str(hardware.get("gpu", "")).strip()
     if not gpu_name or gpu_name.upper() == "CPU":
@@ -62,6 +70,8 @@ def main() -> None:
         "approval_reason": reason,
         "approved_by_source_revision": context["git_commit"],
         "measured_report_timestamp": measured.get("timestamp"),
+        "g2_capacity_sha256": g2_capacity_sha256,
+        "g3_overfit_sha256": g3_overfit_sha256,
         "g4_compute_report_sha256": sha256_file(g4_compute_path),
         "max_epochs": int(base_training["max_epochs"]),
         "seed_count": len(context["seeds"]),

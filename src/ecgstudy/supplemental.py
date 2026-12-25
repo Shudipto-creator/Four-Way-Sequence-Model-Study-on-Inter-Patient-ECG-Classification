@@ -642,26 +642,45 @@ def read_supplemental_gate(
 
 
 def read_supplemental_g4_approval(context: dict) -> dict:
-    """Require the approval to reference the exact measured G4 report."""
+    """Require G4 approval to match its measured report and its G2 and G3 parents."""
     approval = read_supplemental_gate(
         context,
         "G4_approval",
         expected_status="approved_after_measured_budget_review",
     )
+    g2_path = gate_report_path(context, "G2_capacity")
+    g3_path = gate_report_path(context, "G3_overfit")
     measured_path = gate_report_path(context, "G4_compute")
-    if not measured_path.is_file():
-        raise FileNotFoundError(f"Supplemental G4 measurement report is missing: {measured_path}")
+    for path, name in (
+        (g2_path, "G2 capacity"),
+        (g3_path, "G3 overfit"),
+        (measured_path, "G4 measurement"),
+    ):
+        if not path.is_file():
+            raise FileNotFoundError(f"Supplemental {name} report is missing: {path}")
+    g2 = read_supplemental_gate(context, "G2_capacity", expected_status="PASS")
+    g3 = read_supplemental_gate(context, "G3_overfit", expected_status="PASS")
     measured = read_supplemental_gate(
         context, "G4_compute", expected_status="measured_not_approved"
     )
-    if approval.get("g4_compute_report_sha256") != sha256_file(measured_path):
-        raise RuntimeError(
-            "Supplemental G4 approval refers to an older measurement report. Reapprove the current report."
-        )
+    current_hashes = {
+        "g2_capacity_sha256": sha256_file(g2_path),
+        "g3_overfit_sha256": sha256_file(g3_path),
+        "g4_compute_report_sha256": sha256_file(measured_path),
+    }
+    for key, digest in current_hashes.items():
+        if measured.get(key) != digest and key != "g4_compute_report_sha256":
+            raise RuntimeError(
+                f"G4 measurement has stale {key} provenance. Remeasure the current G2 and G3 gates."
+            )
+        if approval.get(key) != digest:
+            raise RuntimeError(
+                f"G4 approval has stale {key} provenance. Review and approve the current G4 report."
+            )
     if approval.get("approved_by_source_revision") != context["git_commit"]:
         raise RuntimeError("Supplemental G4 approval was written by a different source revision.")
-    if approval.get("test_records_touched") is not False:
-        raise RuntimeError("Supplemental G4 approval claims test data were accessed.")
+    if approval.get("test_records_touched") is not False or measured.get("test_records_touched") is not False:
+        raise RuntimeError("Supplemental G4 approval or measurement claims test data were accessed.")
     return approval
 
 
@@ -763,6 +782,10 @@ def validate_supplemental_learning_rate_payload(context: dict, payload: dict) ->
         raise RuntimeError("Learning rate payload has a stale selection seed.")
     if payload.get("validation_only") is not True or payload.get("test_records_touched") is not False:
         raise RuntimeError("Learning rate selection must use validation only and not touch test records.")
+    g4_approval_path = gate_report_path(context, "G4_approval")
+    read_supplemental_g4_approval(context)
+    if payload.get("g4_approval_sha256") != sha256_file(g4_approval_path):
+        raise RuntimeError("Supplemental learning rates were selected against a different G4 approval.")
     expected_contexts = {
         name: list(supplemental_context_keys(context, name)) for name in context["models"]
     }

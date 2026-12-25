@@ -12,11 +12,13 @@ from ecgstudy.supplemental import (
     build_supplemental_model_for_context,
     load_supplemental_context,
     read_supplemental_gate,
+    read_supplemental_g4_approval,
+    gate_report_path,
     validate_supplemental_learning_rate_payload,
     write_supplemental_gate,
 )
 from ecgstudy.train import Trainer, inverse_frequency_weights
-from ecgstudy.utils import set_seed, utc_timestamp
+from ecgstudy.utils import set_seed, sha256_file, utc_timestamp
 
 
 def main() -> None:
@@ -30,10 +32,8 @@ def main() -> None:
     )
     read_supplemental_gate(context, "G2_capacity", expected_status="PASS")
     read_supplemental_gate(context, "G3_overfit", expected_status="PASS")
-    read_supplemental_gate(
-        context, "G4_approval",
-        expected_status="approved_after_measured_budget_review",
-    )
+    g4_approval = read_supplemental_g4_approval(context)
+    g4_approval_sha256 = sha256_file(gate_report_path(context, "G4_approval"))
 
     base = context["base_config"]
     training = base["training"]
@@ -50,6 +50,7 @@ def main() -> None:
         "git_commit": context["git_commit"],
         "base_config_sha256": context["base_config_sha256"],
         "supplemental_config_sha256": context["supplemental_config_sha256"],
+        "g4_approval_sha256": g4_approval_sha256,
         "selection_window_seconds": selection_window,
         "selection_seed": selection_seed,
         "learning_rate_grid": grid,

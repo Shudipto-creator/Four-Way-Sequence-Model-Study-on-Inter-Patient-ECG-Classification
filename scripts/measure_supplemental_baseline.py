@@ -13,12 +13,13 @@ from ecgstudy.supplemental import (
     load_supplemental_context,
     supplemental_context_keys,
     supplemental_reference_window,
+    gate_report_path,
     read_supplemental_gate,
     supplemental_capacity_inventory,
     write_supplemental_gate,
 )
 from ecgstudy.train import Trainer, inverse_frequency_weights
-from ecgstudy.utils import get_hardware_info, set_seed, utc_timestamp
+from ecgstudy.utils import get_hardware_info, set_seed, sha256_file, utc_timestamp
 
 
 def main() -> None:
@@ -33,6 +34,8 @@ def main() -> None:
     )
     read_supplemental_gate(context, "G2_capacity", expected_status="PASS")
     read_supplemental_gate(context, "G3_overfit", expected_status="PASS")
+    g2_capacity_sha256 = sha256_file(gate_report_path(context, "G2_capacity"))
+    g3_overfit_sha256 = sha256_file(gate_report_path(context, "G3_overfit"))
 
     base = context["base_config"]
     train_cfg = base["training"]
@@ -156,6 +159,8 @@ def main() -> None:
     report = {
         "status": "measured_not_approved",
         "timestamp": utc_timestamp(),
+        "g2_capacity_sha256": g2_capacity_sha256,
+        "g3_overfit_sha256": g3_overfit_sha256,
         "windows_seconds": list(context["windows_seconds"]),
         "models": list(context["models"]),
         "contexts_by_model": contexts_by_model,
