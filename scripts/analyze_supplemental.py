@@ -61,6 +61,22 @@ def _read_metadata(path, context):
     return data
 
 
+def _verify_primary_artifact_hash(run_id: str, label: str, path: Path, metadata: dict, field: str) -> None:
+    expected_hash = metadata.get(field)
+    if (
+        not isinstance(expected_hash, str)
+        or len(expected_hash) != 64
+        or any(character not in "0123456789abcdef" for character in expected_hash)
+    ):
+        raise RuntimeError(
+            f"Primary run {run_id} lacks a valid {label} artifact hash."
+        )
+    if not path.is_file() or sha256_file(path) != expected_hash:
+        raise RuntimeError(
+            f"Primary {label} artifact hash mismatch for {run_id}: {path}"
+        )
+
+
 def _load_primary(context, model, window, seed):
     run_id = _primary_run_id(model, window, seed, context["protocol"])
     root = Path(context["base_config"]["paths"]["results"])
@@ -71,12 +87,28 @@ def _load_primary(context, model, window, seed):
         raise RuntimeError(f"Primary run uses a different config: {run_id}")
     if int(metadata.get("test_examples", -1)) <= 0:
         raise RuntimeError(f"Primary run has no recorded test example count: {run_id}")
+
+    configured_checkpoint = (
+        Path(context["base_config"]["paths"]["checkpoints"]) / f"{run_id}.pt"
+    )
+    configured_history = root / "history" / f"{run_id}.csv"
+    recorded_checkpoint = Path(str(metadata.get("checkpoint", "")))
+    recorded_history = Path(str(metadata.get("history", "")))
+    if recorded_checkpoint.resolve() != configured_checkpoint.resolve():
+        raise RuntimeError(f"Primary checkpoint path mismatch for {run_id}")
+    if recorded_history.resolve() != configured_history.resolve():
+        raise RuntimeError(f"Primary history path mismatch for {run_id}")
+
     predictions_path = root / "preds" / f"{run_id}.npz"
-    if (
-        not isinstance(metadata.get("predictions_sha256"), str)
-        or sha256_file(predictions_path) != metadata["predictions_sha256"]
-    ):
-        raise RuntimeError(f"Primary prediction archive hash mismatch for {run_id}")
+    _verify_primary_artifact_hash(
+        run_id, "checkpoint", configured_checkpoint, metadata, "checkpoint_sha256"
+    )
+    _verify_primary_artifact_hash(
+        run_id, "history", configured_history, metadata, "history_sha256"
+    )
+    _verify_primary_artifact_hash(
+        run_id, "prediction", predictions_path, metadata, "predictions_sha256"
+    )
     predictions = _load_npz(predictions_path)
     if len(predictions["y_true"]) != int(metadata["test_examples"]):
         raise RuntimeError(f"Primary prediction archive is incomplete: {run_id}")

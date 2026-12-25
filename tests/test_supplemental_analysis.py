@@ -235,3 +235,102 @@ def test_primary_matrix_preflight_rejects_misaligned_prediction_archives(monkeyp
     }
     with pytest.raises(ValueError, match="not aligned"):
         validate_primary_matrix(context)
+
+
+def make_primary_run_artifacts(tmp_path):
+    run_id = _primary_run_id("bilstm", 3.0, 0, "strict_subject")
+    results_root = tmp_path / "results"
+    checkpoint_root = tmp_path / "checkpoints"
+    metadata_dir = results_root / "metadata"
+    history_dir = results_root / "history"
+    prediction_dir = results_root / "preds"
+    for directory in (metadata_dir, history_dir, prediction_dir, checkpoint_root):
+        directory.mkdir(parents=True, exist_ok=True)
+
+    checkpoint_path = checkpoint_root / f"{run_id}.pt"
+    history_path = history_dir / f"{run_id}.csv"
+    prediction_path = prediction_dir / f"{run_id}.npz"
+    checkpoint_path.write_bytes(b"checkpoint content")
+    history_path.write_text("epoch,val_macro_f1\n1,0.5\n", encoding="utf-8")
+
+    predictions = make_prediction_bundle(
+        y_true=[0, 1, 2, 3],
+        records=[100, 101, 103, 105],
+        samples=[100, 200, 300, 400],
+        groups=["p100", "p101", "p103", "p105"],
+    )
+    np.savez_compressed(prediction_path, **predictions)
+    from ecgstudy.utils import sha256_file
+
+    metadata = {
+        "run_id": run_id,
+        "git_commit": "commit-a",
+        "base_config_sha256": "base-config-a",
+        "protocol": "strict_subject",
+        "primary_classes": ["N", "S", "V", "F"],
+        "test_examples": 4,
+        "checkpoint": str(checkpoint_path),
+        "history": str(history_path),
+        "checkpoint_sha256": sha256_file(checkpoint_path),
+        "history_sha256": sha256_file(history_path),
+        "predictions_sha256": sha256_file(prediction_path),
+        "selected_model_capacity": {"trainable_parameters": 1000},
+    }
+    (metadata_dir / f"{run_id}.json").write_text(
+        __import__("json").dumps(metadata), encoding="utf-8"
+    )
+    context = {
+        "protocol": "strict_subject",
+        "git_commit": "commit-a",
+        "primary_classes": ("N", "S", "V", "F"),
+        "base_config_sha256": "base-config-a",
+        "base_config": {
+            "paths": {
+                "results": str(results_root),
+                "checkpoints": str(checkpoint_root),
+            }
+        },
+    }
+    return context, checkpoint_path, history_path, prediction_path
+
+
+def test_primary_loader_verifies_checkpoint_history_and_prediction_hashes(tmp_path):
+    context, _checkpoint, _history, prediction_path = make_primary_run_artifacts(tmp_path)
+    predictions, params, digest, run_id = _MODULE._load_primary(
+        context, "bilstm", 3.0, 0
+    )
+    assert params == 1000
+    assert digest
+    assert run_id == "mitbih_bilstm_3s_seed0_strict_subject_full"
+    np.testing.assert_array_equal(predictions["y_true"], np.asarray([0, 1, 2, 3]))
+
+
+@pytest.mark.parametrize("artifact", ["checkpoint", "history", "prediction"])
+def test_primary_loader_rejects_tampered_artifact_hash(tmp_path, artifact):
+    context, checkpoint, history, prediction = make_primary_run_artifacts(tmp_path)
+    path = {
+        "checkpoint": checkpoint,
+        "history": history,
+        "prediction": prediction,
+    }[artifact]
+    path.write_bytes(path.read_bytes() + b"tampered")
+    with pytest.raises(RuntimeError, match=f"Primary {artifact} artifact hash mismatch"):
+        _MODULE._load_primary(context, "bilstm", 3.0, 0)
+
+
+def test_primary_loader_rejects_artifact_path_outside_run_metadata(tmp_path):
+    context, checkpoint, _history, _prediction = make_primary_run_artifacts(tmp_path)
+    checkpoint.parent.mkdir(parents=True, exist_ok=True)
+    wrong_checkpoint = checkpoint.parent / "different.pt"
+    wrong_checkpoint.write_bytes(b"another checkpoint")
+    run_id = _primary_run_id("bilstm", 3.0, 0, "strict_subject")
+    metadata_path = (
+        Path(context["base_config"]["paths"]["results"])
+        / "metadata"
+        / f"{run_id}.json"
+    )
+    metadata = __import__("json").loads(metadata_path.read_text(encoding="utf-8"))
+    metadata["checkpoint"] = str(wrong_checkpoint)
+    metadata_path.write_text(__import__("json").dumps(metadata), encoding="utf-8")
+    with pytest.raises(RuntimeError, match="checkpoint path mismatch"):
+        _MODULE._load_primary(context, "bilstm", 3.0, 0)
