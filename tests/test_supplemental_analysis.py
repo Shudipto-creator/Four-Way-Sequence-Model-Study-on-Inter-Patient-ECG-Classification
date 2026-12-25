@@ -274,7 +274,11 @@ def make_primary_run_artifacts(tmp_path):
         "checkpoint_sha256": sha256_file(checkpoint_path),
         "history_sha256": sha256_file(history_path),
         "predictions_sha256": sha256_file(prediction_path),
-        "selected_model_capacity": {"trainable_parameters": 1000},
+        "selected_model_capacity": {
+            "model_name": "BiLSTM",
+            "variant": "full",
+            "trainable_parameters": 1000,
+        },
     }
     (metadata_dir / f"{run_id}.json").write_text(
         __import__("json").dumps(metadata), encoding="utf-8"
@@ -334,3 +338,113 @@ def test_primary_loader_rejects_artifact_path_outside_run_metadata(tmp_path):
     metadata_path.write_text(__import__("json").dumps(metadata), encoding="utf-8")
     with pytest.raises(RuntimeError, match="checkpoint path mismatch"):
         _MODULE._load_primary(context, "bilstm", 3.0, 0)
+
+
+def test_primary_loader_rejects_wrong_model_identity(tmp_path):
+    context, _checkpoint, _history, _prediction = make_primary_run_artifacts(tmp_path)
+    run_id = _primary_run_id("bilstm", 3.0, 0, "strict_subject")
+    metadata_path = (
+        Path(context["base_config"]["paths"]["results"])
+        / "metadata"
+        / f"{run_id}.json"
+    )
+    metadata = __import__("json").loads(metadata_path.read_text(encoding="utf-8"))
+    metadata["selected_model_capacity"]["model_name"] = "Hybrid-full"
+    metadata_path.write_text(__import__("json").dumps(metadata), encoding="utf-8")
+
+    with pytest.raises(RuntimeError, match="expected the registered 'bilstm' family"):
+        _MODULE._load_primary(context, "bilstm", 3.0, 0)
+
+
+def test_primary_matrix_preflight_rejects_parameter_count_changes_across_windows(monkeypatch):
+    base = make_prediction_bundle(
+        y_true=[0, 1, 2, 3],
+        records=[100, 101, 103, 105],
+        samples=[100, 200, 300, 400],
+        groups=["p100", "p101", "p103", "p105"],
+    )
+
+    def fake_load_primary(context, model, window, run_seed):
+        count = 1000 + (100 if model == "bilstm" and float(window) == 12.0 else 0)
+        run_id = f"mitbih_{model}_{window:g}s_seed{run_seed}_strict_subject_full"
+        return {key: value.copy() for key, value in base.items()}, count, "sha", run_id
+
+    monkeypatch.setattr(_MODULE, "_load_primary", fake_load_primary)
+    context = {
+        "seeds": (0, 1, 2, 3, 4),
+        "windows_seconds": (0.8, 3.0, 6.0, 12.0),
+        "protocol": "strict_subject",
+        "base_config": {
+            "model": {
+                "parameter_match_tolerance": 0.10,
+                "parameter_match_hard_limit": 0.20,
+            },
+            "data": {"mitbih": {"window_seconds": [0.8, 3.0, 6.0, 12.0]}},
+        },
+    }
+    with pytest.raises(RuntimeError, match="parameter count changes across waveform windows"):
+        validate_primary_matrix(context)
+
+
+def test_primary_matrix_preflight_enforces_registered_hard_parameter_spread(monkeypatch):
+    base = make_prediction_bundle(
+        y_true=[0, 1, 2, 3],
+        records=[100, 101, 103, 105],
+        samples=[100, 200, 300, 400],
+        groups=["p100", "p101", "p103", "p105"],
+    )
+    counts = {"bilstm": 1000, "transformer": 2000, "mamba": 3000, "hybrid": 4000}
+
+    def fake_load_primary(context, model, window, run_seed):
+        run_id = f"mitbih_{model}_{window:g}s_seed{run_seed}_strict_subject_full"
+        return {key: value.copy() for key, value in base.items()}, counts[model], "sha", run_id
+
+    monkeypatch.setattr(_MODULE, "_load_primary", fake_load_primary)
+    context = {
+        "seeds": (0, 1, 2, 3, 4),
+        "windows_seconds": (0.8, 3.0, 6.0, 12.0),
+        "protocol": "strict_subject",
+        "base_config": {
+            "model": {
+                "parameter_match_tolerance": 0.10,
+                "parameter_match_hard_limit": 0.20,
+            },
+            "data": {"mitbih": {"window_seconds": [0.8, 3.0, 6.0, 12.0]}},
+        },
+    }
+    with pytest.raises(RuntimeError, match="above the registered hard limit"):
+        validate_primary_matrix(context)
+
+
+def test_primary_matrix_preflight_reports_soft_parameter_target_separately(monkeypatch):
+    base = make_prediction_bundle(
+        y_true=[0, 1, 2, 3],
+        records=[100, 101, 103, 105],
+        samples=[100, 200, 300, 400],
+        groups=["p100", "p101", "p103", "p105"],
+    )
+    counts = {"bilstm": 1000, "transformer": 1080, "mamba": 1040, "hybrid": 1060}
+
+    def fake_load_primary(context, model, window, run_seed):
+        run_id = f"mitbih_{model}_{window:g}s_seed{run_seed}_strict_subject_full"
+        return {key: value.copy() for key, value in base.items()}, counts[model], "sha", run_id
+
+    monkeypatch.setattr(_MODULE, "_load_primary", fake_load_primary)
+    context = {
+        "seeds": (0, 1, 2, 3, 4),
+        "windows_seconds": (0.8, 3.0, 6.0, 12.0),
+        "protocol": "strict_subject",
+        "base_config": {
+            "model": {
+                "parameter_match_tolerance": 0.05,
+                "parameter_match_hard_limit": 0.20,
+            },
+            "data": {"mitbih": {"window_seconds": [0.8, 3.0, 6.0, 12.0]}},
+        },
+    }
+    report = validate_primary_matrix(context)
+    assert report["within_soft_parameter_target_by_window"] == {
+        "0.8s": False, "3s": False, "6s": False, "12s": False,
+    }
+    assert report["parameter_match_soft_target"] == 0.05
+    assert report["parameter_match_hard_limit"] == 0.20

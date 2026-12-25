@@ -112,9 +112,26 @@ def _load_primary(context, model, window, seed):
     predictions = _load_npz(predictions_path)
     if len(predictions["y_true"]) != int(metadata["test_examples"]):
         raise RuntimeError(f"Primary prediction archive is incomplete: {run_id}")
-    params = int(metadata.get("selected_model_capacity", {}).get("trainable_parameters", -1))
+    capacity = metadata.get("selected_model_capacity", {})
+    params = int(capacity.get("trainable_parameters", -1))
     if params < 1:
         raise RuntimeError(f"Primary run has no selected model capacity: {run_id}")
+    model_identity = str(capacity.get("model_name", "")).strip().lower()
+    expected_identity = {
+        "bilstm": model_identity == "bilstm",
+        "transformer": model_identity.startswith("transformer"),
+        "mamba": model_identity == "mamba",
+        "hybrid": model_identity == "hybrid-full",
+    }
+    if model not in expected_identity or not expected_identity[model]:
+        raise RuntimeError(
+            f"Primary run {run_id} has model identity {capacity.get('model_name')!r}, "
+            f"expected the registered {model!r} family."
+        )
+    if capacity.get("variant") != "full" or metadata.get("experiment_tag") not in (None, ""):
+        raise RuntimeError(
+            f"Primary run {run_id} is not an untagged full architecture result."
+        )
     return predictions, params, sha256_file(predictions_path), run_id
 
 
@@ -176,6 +193,47 @@ def validate_primary_matrix(context: dict) -> dict:
             "Primary Tier A preflight did not validate the exact expected set of "
             f"{expected_run_count} unique runs."
         )
+
+    parameter_counts_by_model = {}
+    for model in PRIMARY_MODELS:
+        counts_across_windows = {
+            checked_parameters[f"{model}:{window:g}s"]
+            for window in expected_windows
+        }
+        if len(counts_across_windows) != 1:
+            raise RuntimeError(
+                f"Primary {model} parameter count changes across waveform windows: "
+                f"{sorted(counts_across_windows)}."
+            )
+        parameter_counts_by_model[model] = int(next(iter(counts_across_windows)))
+
+    model_config = context["base_config"]["model"]
+    target_spread = float(model_config.get("parameter_match_tolerance", 0.10))
+    hard_limit = float(model_config.get("parameter_match_hard_limit", 0.20))
+    if (
+        not np.isfinite(target_spread)
+        or not np.isfinite(hard_limit)
+        or target_spread < 0
+        or hard_limit < target_spread
+    ):
+        raise RuntimeError("Primary parameter matching tolerances are invalid.")
+    relative_spread_by_window = {}
+    within_target_by_window = {}
+    for window in expected_windows:
+        counts = [
+            checked_parameters[f"{model}:{window:g}s"]
+            for model in PRIMARY_MODELS
+        ]
+        mean_count = float(np.mean(counts))
+        spread = float((max(counts) - min(counts)) / mean_count)
+        relative_spread_by_window[f"{window:g}s"] = spread
+        within_target_by_window[f"{window:g}s"] = bool(spread <= target_spread)
+        if spread > hard_limit:
+            raise RuntimeError(
+                f"Primary model parameter spread at {window:g}s is {spread:.3%}, "
+                f"above the registered hard limit {hard_limit:.3%}."
+            )
+
     return {
         "status": "complete",
         "tier": "A",
@@ -185,6 +243,11 @@ def validate_primary_matrix(context: dict) -> dict:
         "validated_run_count": len(run_ids),
         "expected_run_count": expected_run_count,
         "parameter_counts_by_model_window": checked_parameters,
+        "parameter_counts_by_model": parameter_counts_by_model,
+        "parameter_relative_spread_by_window": relative_spread_by_window,
+        "within_soft_parameter_target_by_window": within_target_by_window,
+        "parameter_match_soft_target": target_spread,
+        "parameter_match_hard_limit": hard_limit,
         "beat_identity_alignment": "all 80 primary prediction archives matched exactly",
     }
 
