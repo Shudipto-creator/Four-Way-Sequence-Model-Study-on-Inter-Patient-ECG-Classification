@@ -67,7 +67,7 @@ The current learning-rate selection chooses among three values using the fixed v
 
 ### 5. Patient and seed uncertainty
 
-The original patient-cluster bootstrap averages fixed seeds and therefore conditions on those seeds. A crossed patient-and-seed bootstrap has now been added as a sensitivity analysis. Report both intervals, the five individual seed results, the number of independent patients supporting each class, and bootstrap draws in which a class is absent. Five seeds are still a small sample of training randomness.
+The seed-averaged patient-cluster bootstrap used for H1 and H2 averages fixed seeds and therefore conditions on the registered seed set. H5(c) uses crossed patient and training-seed inference for the 12 second MIT-BIH macro-F1 comparison. H5(a) uses crossed dyadic-patient and training-seed resampling for the synthetic probe comparisons, sharing patient multiplicities across KEY and filler roles. Report individual seed results, patient support by class, and bootstrap replicates in which a class is absent. Five seeds remain a small sample of training randomness.
 
 ### 6. Multiplicity and decision rules
 
