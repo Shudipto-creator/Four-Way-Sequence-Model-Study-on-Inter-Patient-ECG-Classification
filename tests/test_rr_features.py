@@ -227,3 +227,31 @@ def test_prepare_rr_feature_artifacts_fits_scaler_on_train_only(tmp_path):
     assert metadata["split_artifacts"]["test"]["rows"] == 2
     assert metadata["git_commit"]
     assert metadata["split_artifacts"]["train"]["sha256"]
+
+
+
+def test_rr_split_preparation_rejects_stale_split_index_rows(tmp_path):
+    import pandas as pd
+    from ecgstudy.data.rr_splits import prepare_rr_feature_splits
+
+    rows = []
+    for split, record in (("train", 100), ("validation", 101), ("test", 102)):
+        for label, sample in zip(("N", "Q", "S"), (100, 200, 500)):
+            rows.append({
+                "record": record, "sample": sample, "label": label,
+                "split": split, "subject_group": f"subject_{record}",
+            })
+    full = pd.DataFrame(rows)
+    base = tmp_path / "mitbih_index_strict_subject.csv"
+    full.to_csv(base, index=False)
+    for split in ("train", "validation", "test"):
+        full.loc[full["split"] == split].to_csv(
+            tmp_path / f"mitbih_index_strict_subject_{split}.csv", index=False
+        )
+    stale = full.loc[full["split"] == "test"].copy()
+    stale.loc[stale.index[0], "sample"] = 120
+    stale.to_csv(
+        tmp_path / "mitbih_index_strict_subject_test.csv", index=False
+    )
+    with pytest.raises(ValueError, match="not an exact identity preserving subset"):
+        prepare_rr_feature_splits(base, sampling_rate_hz=100)

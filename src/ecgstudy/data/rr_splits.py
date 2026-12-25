@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from hashlib import sha256
 from pathlib import Path
 
 import numpy as np
@@ -51,7 +52,8 @@ def prepare_rr_feature_splits(
 
     raw_features: dict[str, np.ndarray] = {}
     target_counts: dict[str, int] = {}
-    target_identities: dict[str, list[list[int]]] = {}
+    target_identity_sha256: dict[str, str] = {}
+    identity_columns = ["record", "sample", "label", "subject_group"]
 
     for split in names:
         split_path = base_path.with_name(
@@ -64,6 +66,22 @@ def prepare_rr_feature_splits(
             raise ValueError(f"{split_path} is missing required annotation fields.")
         if split_frame.empty or set(split_frame["split"].astype(str)) != {split}:
             raise ValueError(f"{split_path} must contain only non-empty {split!r} rows.")
+        expected_frame = (
+            full_index.loc[
+                full_index["split"].astype(str) == split, identity_columns
+            ]
+            .sort_values(["record", "sample"])
+            .reset_index(drop=True)
+        )
+        observed_frame = (
+            split_frame[identity_columns]
+            .sort_values(["record", "sample"])
+            .reset_index(drop=True)
+        )
+        if not expected_frame.equals(observed_frame):
+            raise ValueError(
+                f"{split_path} is not an exact identity preserving subset of the combined annotation index."
+            )
         target_frame = (
             split_frame.loc[split_frame["label"].isin(classes), ["record", "sample"]]
             .reset_index(drop=True)
@@ -77,9 +95,10 @@ def prepare_rr_feature_splits(
             history_beats=history_beats,
         )
         target_counts[split] = int(len(target_frame))
-        target_identities[split] = (
-            target_frame[["record", "sample"]].astype(int).values.tolist()
-        )
+        identity_bytes = target_frame[["record", "sample"]].to_numpy(
+            dtype=np.int64, copy=True
+        ).tobytes()
+        target_identity_sha256[split] = sha256(identity_bytes).hexdigest()
 
     scaler = RRFeatureStandardizer().fit(raw_features["train"])
     transformed = {
@@ -99,7 +118,10 @@ def prepare_rr_feature_splits(
         "deployment_status": "oracle, offline, annotation assisted",
         "scaler_fit_split": "train",
         "target_counts": target_counts,
-        "target_identities": target_identities,
+        "target_identity_sha256": target_identity_sha256,
+        "q_annotation_count_in_combined_index": int(
+            (full_index["label"].astype(str) == "Q").sum()
+        ),
         "scaler": scaler.to_dict(),
     }
     return RRFeatureSplitBundle(features=transformed, metadata=metadata)
