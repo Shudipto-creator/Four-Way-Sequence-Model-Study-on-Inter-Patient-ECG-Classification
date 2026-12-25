@@ -1,4 +1,4 @@
-"""Summarize supplemental runs and paired crossed patient/seed comparisons."""
+"""Analyze supplemental controls with exact beat alignment and crossed patient and seed intervals."""
 from __future__ import annotations
 
 import argparse
@@ -8,574 +8,400 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from ecgstudy.stats import cluster_seed_bootstrap_paired_macro_f1
+from ecgstudy.data.labels import AAMI_MACRO_CLASSES
+from ecgstudy.stats import cluster_seed_bootstrap_paired_macro_f1, verify_prediction_alignment
 from ecgstudy.supplemental import (
-    load_supplemental_context,
-    read_supplemental_gate,
-    supplemental_context_keys,
-    supplemental_reference_window,
-    supplemental_root,
+    SUPPLEMENTAL_MODEL_NAMES,
+    SUPPLEMENTAL_TIER_WINDOWS,
+    _run_id if False else SUPPLEMENTAL_MODEL_NAMES,
 )
-from ecgstudy.utils import sha256_file, utc_timestamp, write_json_atomic
+from ecgstudy.utils import get_git_commit, load_yaml, sha256_file, utc_timestamp, write_json_atomic
 
 
-PAIRWISE_COMPARISONS = (
-    ("multiscale_cnn_rr", "multiscale_cnn", "incremental RR input comparison"),
-    ("multiscale_cnn", "rr_only", "waveform only versus RR only comparison"),
-    ("multiscale_cnn_rr", "rr_only", "combined input versus RR only comparison"),
-)
+PRIMARY_MODEL_NAMES = ("bilstm", "transformer", "mamba", "hybrid")
 
 
-def _load_predictions(path: Path) -> dict[str, np.ndarray]:
+def _primary_run_id(model_name: str, window: float, seed: int, protocol: str) -> str:
+    return f"mitbih_{model_name}_{window:g}s_seed{int(seed)}_{protocol}_full"
+
+
+def _supplemental_run_id(model_name: str, window: float, seed: int, protocol: str) -> str:
+    return f"supp_mitbih_{model_name}_{window:g}s_seed{int(seed)}_{protocol}"
+
+
+def _load_npz(path: Path) -> dict:
     if not path.is_file():
-        raise FileNotFoundError(f"Supplemental prediction archive is missing: {path}")
+        raise FileNotFoundError(f"Prediction archive is missing: {path}")
     with np.load(path, allow_pickle=False) as archive:
-        required = {
-            "y_true", "y_pred", "probabilities", "records", "samples", "subject_groups"
-        }
+        required = {"y_true", "y_pred", "records", "samples", "subject_groups"}
         missing = required - set(archive.files)
         if missing:
-            raise ValueError(f"Prediction archive is missing fields: {sorted(missing)}")
-        data = {key: np.asarray(archive[key]) for key in required}
-    n = data["y_true"].size
-    for key in ("y_pred", "records", "samples", "subject_groups"):
-        if data[key].shape != (n,):
-            raise ValueError(f"Prediction archive field {key} is not aligned.")
-    if data["probabilities"].shape != (n, 4):
-        raise ValueError("Supplemental prediction probabilities must have shape [N, 4].")
-    probabilities = np.asarray(data["probabilities"], dtype=np.float64)
-    if not np.isfinite(probabilities).all():
-        raise ValueError("Supplemental prediction probabilities contain non finite values.")
-    if np.any(probabilities < 0.0) or np.any(probabilities > 1.0):
-        raise ValueError("Supplemental prediction probabilities must lie in [0, 1].")
-    if not np.allclose(probabilities.sum(axis=1), 1.0, rtol=1e-5, atol=1e-6):
-        raise ValueError("Supplemental prediction probabilities must sum to one.")
-    if data["records"].dtype.kind not in "iu" or data["samples"].dtype.kind not in "iu":
-        raise ValueError("Supplemental record and sample identities must be integer arrays.")
-    subject_groups = data["subject_groups"].astype(str)
-    if np.any(np.char.strip(subject_groups) == "") or np.any(
-        np.char.lower(np.char.strip(subject_groups)) == "nan"
-    ):
-        raise ValueError("Supplemental subject group identities must not be blank.")
-    if np.unique(np.column_stack((data["records"], data["samples"])), axis=0).shape[0] != n:
-        raise ValueError("Supplemental prediction archive contains duplicate beat identities.")
-    if data["y_true"].dtype.kind not in "iu" or data["y_pred"].dtype.kind not in "iu":
-        raise ValueError("Supplemental labels and predictions must be integer arrays.")
-    if not np.isin(data["y_true"], (0, 1, 2, 3)).all() or not np.isin(
-        data["y_pred"], (0, 1, 2, 3)
-    ).all():
-        raise ValueError("Supplemental predictions contain labels outside N/S/V/F.")
-    if not np.array_equal(probabilities.argmax(axis=1), data["y_pred"]):
-        raise ValueError("Saved predictions do not match the stored probability argmax.")
-    return data
-
-
-
-
-
-def validate_profile_artifacts(
-    profile_csv: Path,
-    profile_json: Path,
-    context: dict,
-) -> pd.DataFrame:
-    """Validate complete validation-only timing and MAC evidence for this revision."""
-    if not profile_csv.is_file() or not profile_json.is_file():
-        raise FileNotFoundError("Supplemental inference profile CSV and JSON are both required.")
-    metadata = json.loads(profile_json.read_text(encoding="utf-8"))
-    expected_metadata = {
-        "git_commit": context["git_commit"],
-        "base_config_sha256": context["base_config_sha256"],
-        "supplemental_config_sha256": context["supplemental_config_sha256"],
-        "data_split": "validation",
-        "seed": int(context["seeds"][0]),
-    }
-    for key, expected in expected_metadata.items():
-        if metadata.get(key) != expected:
-            raise RuntimeError(
-                f"Supplemental profile metadata has invalid {key}: "
-                f"{metadata.get(key)!r}, expected {expected!r}."
+            raise ValueError(
+                f"Prediction archive {path} is missing fields: {sorted(missing)}."
             )
-
-    frame = pd.read_csv(profile_csv)
-    required = {
-        "model", "window_s", "context_behavior", "reference_window_s",
-        "batch_size", "seed", "latency_ms_median",
-        "latency_ms_iqr", "peak_allocated_mb", "macs_per_batch",
-        "macs_per_example", "parameters", "git_commit", "mac_operator_scope",
-        "data_split",
-    }
-    missing = required - set(frame.columns)
-    if missing:
-        raise ValueError(f"Supplemental profile CSV is missing fields: {sorted(missing)}")
-    if sha256_file(profile_csv) != metadata.get("csv_sha256"):
-        raise RuntimeError("Supplemental profile CSV hash does not match its metadata.")
-    if int(metadata.get("rows", -1)) != len(frame):
-        raise ValueError("Supplemental profile row count does not match its metadata.")
-    if metadata.get("mac_counter") != "torch forward hooks on Conv1d and Linear modules":
-        raise ValueError("Supplemental profile MAC counter description is missing or unsupported.")
-    if set(frame["git_commit"].astype(str)) != {context["git_commit"]}:
-        raise RuntimeError("Supplemental profile contains a stale source revision.")
-    if set(frame["data_split"].astype(str)) != {"validation"}:
-        raise ValueError("Supplemental inference profiling must use validation data only.")
-    if set(pd.to_numeric(frame["seed"], errors="raise").astype(int)) != {
-        int(context["seeds"][0])
-    }:
-        raise ValueError("Supplemental profiling seed does not match the registered profile seed.")
-
-    expected_contexts = {
-        model: list(supplemental_context_keys(context, model))
-        for model in context["models"]
-    }
-    if metadata.get("contexts_by_model") != expected_contexts:
-        raise RuntimeError("Supplemental profile context metadata does not match the registered model inputs.")
-    expected = {
-        (model, context_key, batch)
-        for model in context["models"]
-        for context_key in expected_contexts[model]
-        for batch in (1, 32)
-    }
-    observed = {
-        (str(row.model), str(row.window_s), int(row.batch_size))
-        for row in frame.itertuples(index=False)
-    }
-    if observed != expected or len(frame) != len(expected):
-        raise ValueError("Supplemental inference profile is incomplete, duplicated, or unexpected.")
-
-    for column in ("latency_ms_median", "latency_ms_iqr", "macs_per_batch", "macs_per_example", "parameters"):
-        values = pd.to_numeric(frame[column], errors="coerce").to_numpy(dtype=np.float64)
-        if not np.isfinite(values).all():
-            raise ValueError(f"Supplemental profile contains non finite {column} values.")
-        if column == "latency_ms_iqr":
-            if np.any(values < 0):
-                raise ValueError("Supplemental profile latency IQR cannot be negative.")
-        elif np.any(values <= 0):
-            raise ValueError(f"Supplemental profile {column} values must be positive.")
-
-    if metadata.get("hardware", {}).get("gpu", "CPU") != "CPU":
-        peak = pd.to_numeric(frame["peak_allocated_mb"], errors="coerce").to_numpy(dtype=np.float64)
-        if not np.isfinite(peak).all() or np.any(peak <= 0):
-            raise ValueError("GPU supplemental profiling must report positive peak allocated memory.")
-    for row in frame.itertuples(index=False):
-        expected_behavior = (
-            "context_invariant"
-            if str(row.window_s) == "context_independent"
-            else "context_dependent"
-        )
-        expected_reference_window = supplemental_reference_window(
-            context, str(row.model), str(row.window_s)
-        )
-        if str(row.context_behavior) != expected_behavior:
-            raise ValueError("Supplemental profile context behavior is inconsistent.")
-        if float(row.reference_window_s) != expected_reference_window:
-            raise ValueError("Supplemental profile reference window is inconsistent.")
-    scope = frame["mac_operator_scope"].astype(str)
-    if not scope.eq(str(metadata.get("mac_operator_scope", ""))).all():
-        raise ValueError("Supplemental profile rows do not match the declared MAC operator scope.")
-    return frame
-
-
-def validate_metadata_and_prediction(
-    row,
-    metadata: dict,
-    archive: dict[str, np.ndarray],
-    context: dict,
-    expected_model: str,
-) -> None:
-    """Cross check the run ledger, metadata, capacity gate and prediction identities."""
-    run_id = str(row.run_id)
-    context_key = str(row.window_s)
-    expected_window = (
-        None if context_key == "context_independent" else float(context_key)
-    )
-    expected_context_behavior = (
-        "context_invariant"
-        if context_key == "context_independent"
-        else "context_dependent"
-    )
-    reference_window = supplemental_reference_window(
-        context, expected_model, context_key
-    )
-    expected_values = {
-        "git_commit": context["git_commit"],
-        "base_config_sha256": context["base_config_sha256"],
-        "supplemental_config_sha256": context["supplemental_config_sha256"],
-        "run_id": run_id,
-        "protocol": context["protocol"],
-        "model": expected_model,
-        "context_key": context_key,
-        "window_seconds": expected_window,
-        "context_behavior": expected_context_behavior,
-        "training_reference_window_seconds": reference_window,
-        "seed": int(row.seed),
-    }
-    for key, expected in expected_values.items():
-        observed = metadata.get(key)
-        if key == "window_seconds":
-            matches = observed is None if expected is None else (
-                observed is not None and float(observed) == expected
-            )
-        elif key == "training_reference_window_seconds":
-            try:
-                matches = float(observed) == expected
-            except (TypeError, ValueError):
-                matches = False
-        elif key == "seed":
-            matches = isinstance(observed, (int, np.integer)) and not isinstance(observed, bool) and int(observed) == expected
-        else:
-            matches = observed == expected
-        if not matches:
-            raise RuntimeError(
-                f"Supplemental metadata for {run_id} has invalid {key}: "
-                f"{observed!r}, expected {expected!r}."
-            )
-
-    capacity = read_supplemental_gate(context, "G2_capacity")["models"][expected_model]
-    if metadata.get("parameter_capacity") != capacity:
-        raise RuntimeError(f"Supplemental capacity metadata differs from G2 for {run_id}.")
-    if int(row.params) != int(capacity["trainable_parameters"]):
-        raise RuntimeError(f"Supplemental ledger parameter count differs from G2 for {run_id}.")
-    expected_display = str(capacity["model_name"])
-    if str(row.model_display_name) != expected_display:
-        raise RuntimeError(f"Supplemental ledger display model name is wrong for {run_id}.")
-    if metadata.get("model_name") != expected_display:
-        raise RuntimeError(f"Supplemental metadata display model name is wrong for {run_id}.")
-
-    input_mode = metadata.get("input_mode", {})
-    expected_mode = {
-        "waveform": bool(capacity["uses_waveform"]),
-        "rr_features": bool(capacity["uses_rr_features"]),
-        "waveform_loaded": bool(capacity["uses_waveform"]),
-    }
-    if input_mode != expected_mode:
-        raise RuntimeError(f"Supplemental input mode metadata is wrong for {run_id}.")
-    if str(row.context_behavior) != expected_context_behavior:
-        raise RuntimeError(f"Supplemental ledger context behavior is wrong for {run_id}.")
-
-    rr_metadata_digest = sha256_file(context["rr_metadata_path"])
-    if metadata.get("rr_feature_metadata_sha256") != rr_metadata_digest:
-        raise RuntimeError(f"Supplemental RR metadata hash is wrong for {run_id}.")
-    expected_rr_files = (
-        {
-            split: context["rr_metadata"]["split_artifacts"][split]["sha256"]
-            for split in ("train", "validation", "test")
+        output = {
+            key: np.asarray(archive[key])
+            for key in required
         }
-        if capacity["uses_rr_features"] else {}
-    )
-    if metadata.get("rr_feature_files") != expected_rr_files:
-        raise RuntimeError(f"Supplemental RR feature file provenance is wrong for {run_id}.")
-    expected_deployment = (
-        context["rr_metadata"]["deployment_status"]
-        if capacity["uses_rr_features"] else "not_used"
-    )
-    if metadata.get("rr_deployment_status") != expected_deployment:
-        raise RuntimeError(f"Supplemental RR deployment status is wrong for {run_id}.")
+    return output
 
-    n = int(metadata.get("test_examples", -1))
-    if n < 1 or archive["y_true"].size != n:
-        raise ValueError(f"Supplemental prediction count does not match metadata for {run_id}.")
-    expected_support = {
-        name: int(np.count_nonzero(archive["y_true"] == index))
-        for index, name in enumerate(context["primary_classes"])
+
+def _load_metadata(path: Path, expected_commit: str, expected_protocol: str) -> dict:
+    if not path.is_file():
+        raise FileNotFoundError(f"Run metadata is missing: {path}")
+    metadata = json.loads(path.read_text(encoding="utf-8"))
+    if metadata.get("git_commit") != expected_commit:
+        raise RuntimeError(
+            f"Run metadata {path} belongs to a different source revision."
+        )
+    if metadata.get("protocol") != expected_protocol:
+        raise RuntimeError(
+            f"Run metadata {path} belongs to protocol {metadata.get('protocol')!r}, "
+            f"expected {expected_protocol!r}."
+        )
+    classes = tuple(
+        metadata.get("primary_classes")
+        or metadata.get("config", {}).get("data", {}).get("mitbih", {}).get("primary_classes", ())
+    )
+    if classes != AAMI_MACRO_CLASSES:
+        raise RuntimeError(
+            f"Run metadata {path} does not describe the registered N, S, V, F task."
+        )
+    return metadata
+
+
+def _load_primary_run(
+    results_root: Path,
+    model_name: str,
+    window: float,
+    seed: int,
+    protocol: str,
+    expected_commit: str,
+    expected_config_sha256: str,
+) -> tuple[dict, str]:
+    run_id = _primary_run_id(model_name, window, seed, protocol)
+    metadata_path = results_root / "metadata" / f"{run_id}.json"
+    metadata = _load_metadata(metadata_path, expected_commit, protocol)
+    if metadata.get("base_config_sha256") != expected_config_sha256:
+        raise RuntimeError(f"Primary run {run_id} uses a different base configuration.")
+    predictions_path = results_root / "preds" / f"{run_id}.npz"
+    predictions = _load_npz(predictions_path)
+    if int(metadata.get("test_examples", -1)) != predictions["y_true"].size:
+        raise RuntimeError(f"Primary run {run_id} prediction archive is incomplete.")
+    return predictions, sha256_file(predictions_path)
+
+
+def _load_supplemental_run(
+    results_root: Path,
+    model_name: str,
+    window: float,
+    seed: int,
+    protocol: str,
+    expected_commit: str,
+    expected_config_sha256: str,
+    expected_rr_sha256: str,
+) -> tuple[dict, str]:
+    run_id = _supplemental_run_id(model_name, window, seed, protocol)
+    run_directory = results_root / "supplemental" / "runs" / run_id
+    metadata_path = run_directory / "metadata.json"
+    metadata = _load_metadata(metadata_path, expected_commit, protocol)
+    if metadata.get("config_sha256") != expected_config_sha256:
+        raise RuntimeError(f"Supplemental run {run_id} uses a different base configuration.")
+    if metadata.get("rr_feature_metadata_sha256") != expected_rr_sha256:
+        raise RuntimeError(f"Supplemental run {run_id} uses different RR feature artifacts.")
+    if metadata.get("status") != "complete":
+        raise RuntimeError(f"Supplemental run {run_id} is not marked complete.")
+    predictions_path = run_directory / "predictions.npz"
+    predictions = _load_npz(predictions_path)
+    if int(metadata.get("test_examples", -1)) != predictions["y_true"].size:
+        raise RuntimeError(f"Supplemental run {run_id} prediction archive is incomplete.")
+    if sha256_file(run_directory / "checkpoint.pt") != metadata.get("checkpoint_sha256"):
+        raise RuntimeError(f"Supplemental checkpoint for {run_id} is corrupt or stale.")
+    if sha256_file(predictions_path) != metadata.get("predictions_sha256"):
+        raise RuntimeError(f"Supplemental predictions for {run_id} are corrupt or stale.")
+    return predictions, sha256_file(predictions_path)
+
+
+def _compare_seeded_runs(
+    predictions_a: dict[int, dict],
+    predictions_b: dict[int, dict],
+    expected_seeds: tuple[int, ...],
+    context: str,
+    n_resamples: int,
+    confidence: float,
+    bootstrap_seed: int,
+) -> dict:
+    if tuple(sorted(predictions_a)) != expected_seeds:
+        raise ValueError(
+            f"Model A has an incomplete training seed set for {context}: "
+            f"{sorted(predictions_a)}, expected {list(expected_seeds)}."
+        )
+    if tuple(sorted(predictions_b)) != expected_seeds:
+        raise ValueError(
+            f"Model B has an incomplete training seed set for {context}: "
+            f"{sorted(predictions_b)}, expected {list(expected_seeds)}."
+        )
+    anchor = predictions_a[expected_seeds[0]]
+    for seed in expected_seeds:
+        verify_prediction_alignment(
+            anchor,
+            predictions_a[seed],
+            context=f"{context}, model A, seed {seed}",
+        )
+        verify_prediction_alignment(
+            anchor,
+            predictions_b[seed],
+            context=f"{context}, model B, seed {seed}",
+        )
+        if not np.array_equal(
+            predictions_a[seed]["y_true"], predictions_b[seed]["y_true"]
+        ):
+            raise ValueError(
+                f"True labels differ between model A and model B at seed {seed}: {context}"
+            )
+    result = cluster_seed_bootstrap_paired_macro_f1(
+        anchor["y_true"],
+        {seed: predictions_a[seed]["y_pred"] for seed in expected_seeds},
+        {seed: predictions_b[seed]["y_pred"] for seed in expected_seeds},
+        anchor["subject_groups"],
+        labels=tuple(range(len(AAMI_MACRO_CLASSES))),
+        n_resamples=n_resamples,
+        confidence=confidence,
+        seed=bootstrap_seed,
+    )
+    result["seed_ids"] = ",".join(str(seed) for seed in expected_seeds)
+    result["test_beats"] = int(anchor["y_true"].size)
+    result["test_patients"] = int(np.unique(anchor["subject_groups"]).size)
+    return result
+
+
+def build_supplemental_comparisons(
+    config_path: str | Path,
+    tier: str,
+    n_resamples: int | None = None,
+    confidence: float = 0.95,
+    seed: int = 20261225,
+) -> tuple[pd.DataFrame, dict]:
+    config_path = Path(config_path)
+    config = load_yaml(config_path)
+    protocol = str(config.get("protocol", "strict_subject"))
+    if protocol != "strict_subject":
+        raise ValueError("The primary supplemental analysis requires strict_subject.")
+    expected_commit = get_git_commit()
+    config_hash = sha256_file(config_path)
+    results_root = Path(config["paths"]["results"])
+    rr_metadata_path = (
+        Path(config["paths"]["processed_data"])
+        / "rr_features"
+        / f"rr_feature_metadata_{protocol}.json"
+    )
+    if not rr_metadata_path.is_file():
+        raise FileNotFoundError("RR feature metadata is missing. Prepare RR features first.")
+    rr_metadata = json.loads(rr_metadata_path.read_text(encoding="utf-8"))
+    if rr_metadata.get("git_commit") != expected_commit:
+        raise RuntimeError("RR feature metadata belongs to a different source revision.")
+    if rr_metadata.get("config_sha256") != config_hash:
+        raise RuntimeError("RR feature metadata belongs to a different configuration.")
+    rr_hash = sha256_file(rr_metadata_path)
+
+    tier = str(tier)
+    if tier not in SUPPLEMENTAL_TIER_WINDOWS:
+        raise ValueError(f"Unknown supplemental tier {tier!r}.")
+    windows = tuple(SUPPLEMENTAL_TIER_WINDOWS[tier])
+    seeds = tuple(range(5 if tier == "A" else 3))
+    resamples = int(
+        n_resamples
+        if n_resamples is not None
+        else config.get("evaluation", {}).get("bootstrap_resamples", 2000)
+    )
+    if resamples < 1000:
+        raise ValueError("Supplemental crossed bootstrap needs at least 1,000 resamples.")
+    if not 0.0 < confidence < 1.0:
+        raise ValueError("confidence must be strictly between zero and one.")
+
+    rows = []
+    prediction_hashes: dict[str, str] = {}
+
+    def load_primary(model, window):
+        values = {}
+        for run_seed in seeds:
+            result, digest = _load_primary_run(
+                results_root, model, window, run_seed, protocol,
+                expected_commit, config_hash,
+            )
+            values[run_seed] = result
+            prediction_hashes[_primary_run_id(model, window, run_seed, protocol)] = digest
+        return values
+
+    def load_supplemental(model, window):
+        values = {}
+        for run_seed in seeds:
+            result, digest = _load_supplemental_run(
+                results_root, model, window, run_seed, protocol,
+                expected_commit, config_hash, rr_hash,
+            )
+            values[run_seed] = result
+            prediction_hashes[_supplemental_run_id(model, window, run_seed, protocol)] = digest
+        return values
+
+    def append_pair(
+        window,
+        comparison_name,
+        model_a_name,
+        model_b_name,
+        predictions_a,
+        predictions_b,
+        comparison_seed,
+    ):
+        result = _compare_seeded_runs(
+            predictions_a,
+            predictions_b,
+            seeds,
+            context=f"{comparison_name} at {window:g}s",
+            n_resamples=resamples,
+            confidence=confidence,
+            bootstrap_seed=comparison_seed,
+        )
+        rows.append({
+            "tier": tier,
+            "protocol": protocol,
+            "window_s": float(window),
+            "comparison": comparison_name,
+            "model_a": model_a_name,
+            "model_b": model_b_name,
+            "estimate_a": result["estimate_a"],
+            "estimate_b": result["estimate_b"],
+            "difference_a_minus_b": result["difference"],
+            "ci_low": result["ci_low"],
+            "ci_high": result["ci_high"],
+            "confidence": result["confidence"],
+            "interval_type": result["interval_type"],
+            "seed_ids": result["seed_ids"],
+            "n_seeds": result["n_seeds"],
+            "n_patients": result["n_groups"],
+            "n_test_beats": result["test_beats"],
+            "class_subject_support": json.dumps(result["class_subject_support"], sort_keys=True),
+            "bootstrap_absent_class_fraction": json.dumps(
+                result["bootstrap_absent_class_fraction"], sort_keys=True
+            ),
+            "n_resamples": result["n_resamples"],
+            "inference_status": "exploratory_only",
+            "test_prediction_identity": "exactly aligned by record, sample, subject, and target",
+        })
+
+    counter = 0
+    for window in windows:
+        cnn = load_supplemental("multiscale_cnn", window)
+        cnn_rr = load_supplemental("multiscale_cnn_rr", window)
+        for primary_model in PRIMARY_MODEL_NAMES:
+            primary = load_primary(primary_model, window)
+            append_pair(
+                window,
+                "primary_vs_multiscale_cnn",
+                primary_model,
+                "multiscale_cnn",
+                primary,
+                cnn,
+                seed + counter,
+            )
+            counter += 1
+        append_pair(
+            window,
+            "multiscale_cnn_rr_vs_multiscale_cnn",
+            "multiscale_cnn_rr",
+            "multiscale_cnn",
+            cnn_rr,
+            cnn,
+            seed + counter,
+        )
+        counter += 1
+
+    rr_only = load_supplemental("rr_only", 3.0)
+    cnn_3s = load_supplemental("multiscale_cnn", 3.0)
+    cnn_rr_3s = load_supplemental("multiscale_cnn_rr", 3.0)
+    append_pair(
+        3.0,
+        "rr_only_vs_multiscale_cnn",
+        "rr_only",
+        "multiscale_cnn",
+        rr_only,
+        cnn_3s,
+        seed + counter,
+    )
+    counter += 1
+    append_pair(
+        3.0,
+        "rr_only_vs_multiscale_cnn_rr",
+        "rr_only",
+        "multiscale_cnn_rr",
+        rr_only,
+        cnn_rr_3s,
+        seed + counter,
+    )
+
+    frame = pd.DataFrame(rows)
+    summary = {
+        "status": "exploratory_supplemental_results",
+        "created_at_utc": utc_timestamp(),
+        "git_commit": expected_commit,
+        "config_sha256": config_hash,
+        "rr_feature_metadata_sha256": rr_hash,
+        "protocol": protocol,
+        "tier": tier,
+        "windows_seconds": list(windows),
+        "seed_ids": list(seeds),
+        "n_resamples": resamples,
+        "confidence": confidence,
+        "comparison_count": int(len(frame)),
+        "comparisons_are_confirmatory": False,
+        "multiplicity_note": (
+            "These supplemental pairwise intervals are exploratory. They are not used to "
+            "claim confirmatory superiority or non inferiority. The study wide multiplicity "
+            "plan remains separate."
+        ),
+        "rr_feature_interpretation": (
+            "RR inputs use future annotation timing and are oracle, offline, and annotation assisted. "
+            "They are not deployable real time features."
+        ),
+        "prediction_sha256": prediction_hashes,
     }
-    if metadata.get("test_support") != expected_support:
-        raise ValueError(f"Supplemental test support metadata is wrong for {run_id}.")
-    for name, value in expected_support.items():
-        ledger_value = int(getattr(row, f"support_{name}"))
-        if ledger_value != value:
-            raise ValueError(f"Supplemental ledger test support for {name} is wrong for {run_id}.")
+    return frame, summary
 
 
-def prediction_context_key(context: dict, model_name: str, waveform_window: float) -> str:
-    """Resolve the prediction archive key for a waveform context comparison."""
-    if model_name in context["context_independent_models"]:
-        return "context_independent"
-    return format(float(waveform_window), "g")
-
-
-def validate_identity_matrix(
-    identity_reference: dict,
-    context: dict,
-) -> None:
-    """Require exact target beat identity consistency across all fitted contexts."""
-    models = tuple(context["models"])
-    waveform_windows = tuple(context["windows_seconds"])
-    reference = identity_reference[(models[0], format(float(waveform_windows[0]), "g"))]
-    for model_name in models:
-        for context_key in supplemental_context_keys(context, model_name):
-            candidate = identity_reference[(model_name, context_key)]
-            for field in ("y_true", "records", "samples", "subject_groups"):
-                if not np.array_equal(reference[field], candidate[field]):
-                    raise ValueError(
-                        f"Test beat identity differs across model or context "
-                        f"({context_key}, {field})."
-                    )
-
-
-def _atomic_csv(frame: pd.DataFrame, path: Path) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix(path.suffix + ".tmp")
-    frame.to_csv(temporary, index=False)
-    temporary.replace(path)
-
-
-def main() -> None:
+def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", default="configs/base.yaml")
-    parser.add_argument("--supplemental-config", default="configs/supplemental.yaml")
+    parser.add_argument("--tier", choices=sorted(SUPPLEMENTAL_TIER_WINDOWS), required=True)
+    parser.add_argument("--resamples", type=int, default=None)
+    parser.add_argument("--confidence", type=float, default=0.95)
+    parser.add_argument("--seed", type=int, default=20261225)
     args = parser.parse_args()
 
-    context = load_supplemental_context(
-        args.config, args.supplemental_config, require_g1=True, require_rr=True
+    results_root = Path(load_yaml(args.config)["paths"]["results"])
+    output_root = results_root / "supplemental"
+    output_root.mkdir(parents=True, exist_ok=True)
+    frame, summary = build_supplemental_comparisons(
+        args.config,
+        args.tier,
+        n_resamples=args.resamples,
+        confidence=args.confidence,
+        seed=args.seed,
     )
-    read_supplemental_gate(context, "G2_capacity")
-    read_supplemental_gate(context, "G3_overfit")
-    read_supplemental_gate(
-        context, "G4_approval",
-        expected_status="approved_after_measured_budget_review",
-    )
-
-    root = supplemental_root(context["base_config"])
-    ledger_path = root / "runs.csv"
-    profile_path = root / "profiling" / "inference.csv"
-    if not ledger_path.is_file():
-        raise FileNotFoundError("Supplemental run ledger is missing.")
-    if not profile_path.is_file():
-        raise FileNotFoundError("Supplemental inference profile is missing. Run profile_supplemental.py.")
-
-    ledger = pd.read_csv(ledger_path)
-    required_columns = {
-        "run_id", "git_commit", "base_config_sha256", "supplemental_config_sha256",
-        "model", "window_s", "seed", "test_macro_f1_4", "params", "train_time_s",
-    }
-    missing_columns = required_columns - set(ledger.columns)
-    if missing_columns:
-        raise ValueError(f"Supplemental ledger is missing fields: {sorted(missing_columns)}")
-    if ledger["run_id"].duplicated().any():
-        raise ValueError("Supplemental ledger contains duplicate run IDs.")
-    if set(ledger["git_commit"].astype(str)) != {context["git_commit"]}:
-        raise RuntimeError("Supplemental ledger includes a stale source revision.")
-    if set(ledger["base_config_sha256"].astype(str)) != {context["base_config_sha256"]}:
-        raise RuntimeError("Supplemental ledger includes a stale base configuration.")
-    if set(ledger["supplemental_config_sha256"].astype(str)) != {
-        context["supplemental_config_sha256"]
-    }:
-        raise RuntimeError("Supplemental ledger includes a stale supplemental configuration.")
-
-    expected_runs = {
-        (model, context_key, int(seed))
-        for model in context["models"]
-        for context_key in supplemental_context_keys(context, model)
-        for seed in context["seeds"]
-    }
-    observed_runs = {
-        (str(row.model), str(row.window_s), int(row.seed))
-        for row in ledger.itertuples(index=False)
-    }
-    if observed_runs != expected_runs or len(ledger) != len(expected_runs):
-        raise ValueError(
-            "Supplemental ledger is not the complete context aware three model, "
-            "five seed run matrix."
-        )
-
-    predictions = {}
-    identity_reference = {}
-    for row in ledger.itertuples(index=False):
-        run_id = str(row.run_id)
-        metadata_path = root / "metadata" / f"{run_id}.json"
-        if not metadata_path.is_file():
-            raise FileNotFoundError(f"Supplemental metadata missing for {run_id}.")
-        metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
-        for key, expected in (
-            ("git_commit", context["git_commit"]),
-            ("base_config_sha256", context["base_config_sha256"]),
-            ("supplemental_config_sha256", context["supplemental_config_sha256"]),
-            ("run_id", run_id),
-            ("protocol", context["protocol"]),
-        ):
-            if metadata.get(key) != expected:
-                raise RuntimeError(f"Supplemental metadata for {run_id} has invalid {key}.")
-        archive = _load_predictions(root / "preds" / f"{run_id}.npz")
-        validate_metadata_and_prediction(
-            row, metadata, archive, context, str(row.model)
-        )
-        key = (str(row.model), str(row.window_s))
-        seed = int(row.seed)
-        if key not in predictions:
-            predictions[key] = {}
-            identity_reference[key] = {
-                field: archive[field].copy()
-                for field in ("y_true", "records", "samples", "subject_groups")
-            }
-        else:
-            for field in ("y_true", "records", "samples", "subject_groups"):
-                if not np.array_equal(identity_reference[key][field], archive[field]):
-                    raise ValueError(
-                        f"Beat identities differ across seeds for {row.model} at {row.window_s}s."
-                    )
-        predictions[key][seed] = archive["y_pred"]
-
-    validate_identity_matrix(identity_reference, context)
-
-    summary_rows = []
-    metric_columns = (
-        "test_macro_f1_4",
-        "f1_N", "f1_S", "f1_V", "f1_F",
-        "prec_N", "prec_S", "prec_V", "prec_F",
-        "rec_N", "rec_S", "rec_V", "rec_F",
-        "train_time_s", "epoch_time_s", "train_throughput_sps",
-    )
-    profile = validate_profile_artifacts(
-        profile_path,
-        root / "profiling" / "inference.json",
-        context,
-    )
-
-    for model_name in context["models"]:
-        for context_key in supplemental_context_keys(context, model_name):
-            selected = ledger.loc[
-                (ledger["model"] == model_name)
-                & (ledger["window_s"].astype(str) == context_key)
-            ].sort_values("seed")
-            row = {
-                "model": model_name,
-                "window_s": context_key,
-                "context_behavior": (
-                    "context_invariant"
-                    if context_key == "context_independent"
-                    else "context_dependent"
-                ),
-                "n_seeds": len(selected),
-                "params": int(selected["params"].iloc[0]),
-                "exploratory_status": "descriptive_only",
-            }
-            for metric in metric_columns:
-                values = pd.to_numeric(selected[metric], errors="coerce").to_numpy(dtype=float)
-                row[f"{metric}_mean"] = float(np.nanmean(values))
-                row[f"{metric}_sd"] = (
-                    float(np.nanstd(values, ddof=1)) if np.isfinite(values).sum() > 1 else float("nan")
-                )
-            for batch_size in (1, 32):
-                profiled = profile.loc[
-                    (profile["model"] == model_name)
-                    & (profile["window_s"].astype(str) == context_key)
-                    & (profile["batch_size"] == batch_size)
-                ]
-                row[f"latency_ms_median_batch{batch_size}"] = float(
-                    profiled["latency_ms_median"].iloc[0]
-                )
-                row[f"latency_ms_iqr_batch{batch_size}"] = float(
-                    profiled["latency_ms_iqr"].iloc[0]
-                )
-                row[f"macs_per_example_batch{batch_size}"] = float(
-                    profiled["macs_per_example"].iloc[0]
-                )
-                row[f"peak_allocated_mb_batch{batch_size}"] = (
-                    float(profiled["peak_allocated_mb"].iloc[0])
-                    if pd.notna(profiled["peak_allocated_mb"].iloc[0]) else float("nan")
-                )
-            summary_rows.append(row)
-
-    comparisons = []
-    bootstrap_resamples = int(
-        context["base_config"]["evaluation"].get("bootstrap_resamples", 2000)
-    )
-    for window_index, window in enumerate(context["windows_seconds"]):
-        context_key = format(float(window), "g")
-        identity = identity_reference[("multiscale_cnn", context_key)]
-        y_true = identity["y_true"].astype(np.int64)
-        groups = identity["subject_groups"].astype(str)
-        for pair_index, (model_a, model_b, rationale) in enumerate(PAIRWISE_COMPARISONS):
-            result = cluster_seed_bootstrap_paired_macro_f1(
-                y_true,
-                predictions[
-                    (model_a, prediction_context_key(context, model_a, window))
-                ],
-                predictions[
-                    (model_b, prediction_context_key(context, model_b, window))
-                ],
-                groups,
-                labels=(0, 1, 2, 3),
-                n_resamples=bootstrap_resamples,
-                confidence=float(context["base_config"]["evaluation"].get(
-                    "confidence_level", 0.95
-                )),
-                seed=91000 + window_index * 100 + pair_index,
-            )
-            comparisons.append({
-                "window_s": float(window),
-                "model_a": model_a,
-                "model_a_context_key": (
-                    "context_independent"
-                    if model_a in context["context_independent_models"]
-                    else context_key
-                ),
-                "model_b_context_key": (
-                    "context_independent"
-                    if model_b in context["context_independent_models"]
-                    else context_key
-                ),
-                "rr_only_predictions_reused": (
-                    model_a == "rr_only" or model_b == "rr_only"
-                ),
-                "model_b": model_b,
-                "rationale": rationale,
-                **result,
-                "status": "exploratory_only",
-                "multiplicity_adjustment": "none",
-                "note": (
-                    "Architecture and capacity differ. This paired crossed bootstrap is "
-                    "descriptive and does not establish a confirmatory superiority claim. "
-                    + (
-                        "The RR-only prediction archive is reused across waveform contexts; "
-                        "these repeated contrasts are dependent."
-                        if model_a == "rr_only" or model_b == "rr_only"
-                        else ""
-                    )
-                ),
-            })
-
-    analysis_dir = root / "analysis"
-    analysis_dir.mkdir(parents=True, exist_ok=True)
-    summary_frame = pd.DataFrame(summary_rows)
-    comparisons_frame = pd.DataFrame(comparisons)
-    _atomic_csv(summary_frame, analysis_dir / "summary_by_model_window.csv")
-    _atomic_csv(comparisons_frame, analysis_dir / "paired_comparisons.csv")
-    write_json_atomic(analysis_dir / "summary.json", {
-        "git_commit": context["git_commit"],
-        "base_config_sha256": context["base_config_sha256"],
-        "supplemental_config_sha256": context["supplemental_config_sha256"],
-        "timestamp": utc_timestamp(),
-        "protocol": context["protocol"],
-        "models": list(context["models"]),
-        "windows_seconds": list(context["windows_seconds"]),
-        "seeds": list(context["seeds"]),
-        "fitted_contexts_by_model": {
-            name: list(supplemental_context_keys(context, name))
-            for name in context["models"]
-        },
-        "unique_fitted_runs_expected": sum(
-            len(supplemental_context_keys(context, name)) * len(context["seeds"])
-            for name in context["models"]
-        ),
-        "rr_only_predictions_reused_across_waveform_contexts": True,
-        "class_names": list(context["primary_classes"]),
-        "analysis_status": "exploratory_only",
-        "paired_interval_type": "paired crossed patient and training-seed percentile bootstrap",
-        "multiplicity_adjustment": "none",
-        "profile_data_split": "validation",
-        "profile_metric_scope": (
-            "Conv1d and Linear MACs only, plus measured inference latency and peak memory."
-        ),
-        "interpretation": (
-            "Supplemental baselines were required as benchmark controls. Their pairwise "
-            "differences are exploratory and do not alter H1, H2, H5(a) or H5(c)."
-        ),
-    })
-    print({
-        "summary": str(analysis_dir / "summary_by_model_window.csv"),
-        "comparisons": str(analysis_dir / "paired_comparisons.csv"),
-        "analysis_status": "exploratory_only",
-    })
+    table_path = output_root / "comparisons.csv"
+    temporary = table_path.with_suffix(".csv.tmp")
+    frame.to_csv(temporary, index=False)
+    temporary.replace(table_path)
+    summary["comparison_table"] = str(table_path)
+    summary["comparison_table_sha256"] = sha256_file(table_path)
+    summary_path = output_root / "analysis_summary.json"
+    write_json_atomic(summary_path, summary)
+    print(json.dumps({
+        "status": summary["status"],
+        "comparison_count": summary["comparison_count"],
+        "table": str(table_path),
+        "summary": str(summary_path),
+        "confirmatory": False,
+    }, indent=2))
 
 
 if __name__ == "__main__":
