@@ -58,13 +58,42 @@ def _run_id(model_name: str, condition_label: str, seed: int, protocol: str) -> 
 
 
 def _ensure_ledger_row(path: Path, row: dict) -> None:
-    existing = set()
+    """Append a missing row or verify the unique existing row matches metadata exactly."""
+    matching_rows = []
     if path.is_file():
         with path.open("r", encoding="utf-8", newline="") as handle:
-            for item in csv.DictReader(handle):
-                existing.add(item.get("run_id", ""))
-    if row["run_id"] not in existing:
-        append_csv_row(path, row, SUPPLEMENTAL_LEDGER_COLUMNS)
+            reader = csv.DictReader(handle)
+            if reader.fieldnames != SUPPLEMENTAL_LEDGER_COLUMNS:
+                raise RuntimeError(
+                    f"Supplemental ledger schema mismatch in {path}: "
+                    f"{reader.fieldnames!r}."
+                )
+            matching_rows = [
+                item for item in reader
+                if item.get("run_id", "") == str(row.get("run_id", ""))
+            ]
+
+    if len(matching_rows) > 1:
+        raise RuntimeError(
+            f"Supplemental ledger contains {len(matching_rows)} rows for run "
+            f"{row.get('run_id')!r}; manual reconciliation is required."
+        )
+    if matching_rows:
+        existing = matching_rows[0]
+        mismatches = []
+        for key in SUPPLEMENTAL_LEDGER_COLUMNS:
+            expected_value = row.get(key, "")
+            expected_text = "" if expected_value is None else str(expected_value)
+            if existing.get(key, "") != expected_text:
+                mismatches.append(key)
+        if mismatches:
+            raise RuntimeError(
+                f"Supplemental ledger row for {row.get('run_id')!r} disagrees with "
+                f"completed run metadata in fields: {mismatches}."
+            )
+        return
+
+    append_csv_row(path, row, SUPPLEMENTAL_LEDGER_COLUMNS)
 
 
 def _verify_completed_run(run_directory: Path, expected: dict, ledger_path: Path) -> dict | None:
