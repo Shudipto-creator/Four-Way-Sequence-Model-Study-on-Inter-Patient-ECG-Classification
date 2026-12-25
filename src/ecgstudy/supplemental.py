@@ -26,6 +26,16 @@ SUPPLEMENTAL_MODEL_NAMES = (
 )
 SUPPLEMENTAL_WAVEFORM_MODELS = ("multiscale_cnn", "multiscale_cnn_rr")
 SUPPLEMENTAL_WINDOWS = (0.8, 3.0, 6.0, 12.0)
+SUPPLEMENTAL_CONTEXT_KEYS = {
+    "multiscale_cnn": tuple(format(float(value), "g") for value in SUPPLEMENTAL_WINDOWS),
+    "multiscale_cnn_rr": tuple(format(float(value), "g") for value in SUPPLEMENTAL_WINDOWS),
+    "rr_only": ("context_independent",),
+}
+SUPPLEMENTAL_LR_SELECTION_KEYS = {
+    "multiscale_cnn": "3",
+    "multiscale_cnn_rr": "3",
+    "rr_only": "context_independent",
+}
 SUPPLEMENTAL_TIER_WINDOWS = {
     "A": (0.8, 3.0, 6.0, 12.0),
     "B": (0.8, 3.0, 12.0),
@@ -215,12 +225,19 @@ def validate_supplemental_g5_report(
             f"G5 must contain all registered windows {SUPPLEMENTAL_WINDOWS}."
         )
     measurements = report["window_measurements"]
+    expected_contexts = {
+        name: list(keys) for name, keys in SUPPLEMENTAL_CONTEXT_KEYS.items()
+    }
+    if report.get("contexts_by_model") != expected_contexts:
+        raise RuntimeError("G5 context metadata differs from the registered supplemental context map.")
+    if report.get("learning_rate_selection_key_by_model") != SUPPLEMENTAL_LR_SELECTION_KEYS:
+        raise RuntimeError("G5 learning rate selection keys differ from the registered context map.")
     for name in SUPPLEMENTAL_WAVEFORM_MODELS:
-        if set(measurements[name]) != {str(float(value)) for value in SUPPLEMENTAL_WINDOWS}:
+        if set(measurements[name]) != set(SUPPLEMENTAL_CONTEXT_KEYS[name]):
             raise RuntimeError(f"G5 lacks a complete four context timing grid for {name}.")
-    if set(measurements["rr_only"]) != {str(3.0)}:
+    if set(measurements["rr_only"]) != set(SUPPLEMENTAL_CONTEXT_KEYS["rr_only"]):
         raise RuntimeError(
-            "RR only has no waveform context length and must be measured once at the three second reference."
+            "RR only is context independent and must be measured once at its three second loader reference."
         )
 
     for name, rows in measurements.items():
@@ -839,11 +856,7 @@ def calculate_supplemental_upper_bounds(
 ) -> dict:
     if any(int(value) < 1 for value in (max_epochs, seed_count, lr_count)):
         raise ValueError("Epoch, seed, and learning rate counts must be positive.")
-    expected_contexts = {
-        "multiscale_cnn": ("0.8", "3", "6", "12"),
-        "multiscale_cnn_rr": ("0.8", "3", "6", "12"),
-        "rr_only": ("context_independent",),
-    }
+    expected_contexts = SUPPLEMENTAL_CONTEXT_KEYS
     models = tuple(report.get("models", ()))
     contexts = report.get("contexts_by_model", {})
     if set(models) != set(SUPPLEMENTAL_MODEL_NAMES) or any(
@@ -851,11 +864,7 @@ def calculate_supplemental_upper_bounds(
         for name in SUPPLEMENTAL_MODEL_NAMES
     ):
         raise ValueError("Supplemental model contexts do not match the registered fitted conditions.")
-    expected_lr_keys = {
-        "multiscale_cnn": "3",
-        "multiscale_cnn_rr": "3",
-        "rr_only": "context_independent",
-    }
+    expected_lr_keys = SUPPLEMENTAL_LR_SELECTION_KEYS
     if report.get("learning_rate_selection_key_by_model") != expected_lr_keys:
         raise ValueError("Supplemental learning rate selection keys do not match model contexts.")
     measurements = report.get("window_measurements", {})

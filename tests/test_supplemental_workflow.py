@@ -7,29 +7,42 @@ import yaml
 
 from ecgstudy import supplemental
 
+import importlib.util
+
+_APPROVAL_SCRIPT = (
+    Path(__file__).resolve().parents[1]
+    / "scripts"
+    / "approve_supplemental_compute.py"
+)
+_APPROVAL_SPEC = importlib.util.spec_from_file_location(
+    "approve_supplemental_compute", _APPROVAL_SCRIPT
+)
+if _APPROVAL_SPEC is None or _APPROVAL_SPEC.loader is None:
+    raise ImportError(f"Cannot load supplemental compute approval from {_APPROVAL_SCRIPT}")
+_APPROVAL_MODULE = importlib.util.module_from_spec(_APPROVAL_SPEC)
+_APPROVAL_SPEC.loader.exec_module(_APPROVAL_MODULE)
+calculate_supplemental_upper_bounds = _APPROVAL_MODULE.calculate_supplemental_upper_bounds
+
 
 MODEL_NAMES = supplemental.SUPPLEMENTAL_MODEL_NAMES
 WINDOWS = supplemental.SUPPLEMENTAL_WINDOWS
 
 
 def make_g5_report(commit, config_hash):
+    contexts = {
+        name: list(keys)
+        for name, keys in supplemental.SUPPLEMENTAL_CONTEXT_KEYS.items()
+    }
     measurements = {
         name: {
-            str(float(window)): {
+            key: {
                 "status": "completed",
                 "epoch_time_s": 1.0 + index,
                 "peak_allocated_mb": 1200.0 + index,
             }
-            for index, window in enumerate(WINDOWS)
+            for index, key in enumerate(contexts[name])
         }
-        for name in supplemental.SUPPLEMENTAL_WAVEFORM_MODELS
-    }
-    measurements["rr_only"] = {
-        "3.0": {
-            "status": "completed",
-            "epoch_time_s": 0.4,
-            "peak_allocated_mb": 200.0,
-        }
+        for name in MODEL_NAMES
     }
     return {
         "gate": "G5",
@@ -37,8 +50,19 @@ def make_g5_report(commit, config_hash):
         "git_commit": commit,
         "config_sha256": config_hash,
         "test_records_touched": False,
-        "models": {name: dict(measurements[name].get("3.0", measurements[name]["3.0"])) for name in MODEL_NAMES},
+        "models": {
+            name: dict(
+                measurements[name][
+                    supplemental.SUPPLEMENTAL_LR_SELECTION_KEYS[name]
+                ]
+            )
+            for name in MODEL_NAMES
+        },
         "window_measurements": measurements,
+        "contexts_by_model": contexts,
+        "learning_rate_selection_key_by_model": dict(
+            supplemental.SUPPLEMENTAL_LR_SELECTION_KEYS
+        ),
         "windows_seconds": list(WINDOWS),
     }
 
@@ -64,7 +88,7 @@ def test_g5_rejects_incomplete_waveform_context_grid(tmp_path, monkeypatch):
     path, config = make_config(tmp_path)
     monkeypatch.setattr(supplemental, "get_git_commit", lambda: "commit-a")
     report = make_g5_report("commit-a", supplemental.sha256_file(path))
-    del report["window_measurements"]["multiscale_cnn"]["12.0"]
+    del report["window_measurements"]["multiscale_cnn"]["12"]
     with pytest.raises(RuntimeError, match="complete four context timing grid"):
         supplemental.validate_supplemental_g5_report(
             report, path, config, require_approved=False
@@ -75,10 +99,10 @@ def test_g5_rejects_rr_only_timing_at_multiple_contexts(tmp_path, monkeypatch):
     path, config = make_config(tmp_path)
     monkeypatch.setattr(supplemental, "get_git_commit", lambda: "commit-a")
     report = make_g5_report("commit-a", supplemental.sha256_file(path))
-    report["window_measurements"]["rr_only"]["12.0"] = dict(
-        report["window_measurements"]["rr_only"]["3.0"]
+    report["window_measurements"]["rr_only"]["12"] = dict(
+        report["window_measurements"]["rr_only"]["context_independent"]
     )
-    with pytest.raises(RuntimeError, match="measured once at the three second reference"):
+    with pytest.raises(RuntimeError, match="context independent and must be measured once"):
         supplemental.validate_supplemental_g5_report(
             report, path, config, require_approved=False
         )
@@ -88,7 +112,7 @@ def test_g5_rejects_cpu_or_missing_memory_measurements(tmp_path, monkeypatch):
     path, config = make_config(tmp_path)
     monkeypatch.setattr(supplemental, "get_git_commit", lambda: "commit-a")
     report = make_g5_report("commit-a", supplemental.sha256_file(path))
-    report["window_measurements"]["rr_only"]["3.0"]["peak_allocated_mb"] = None
+    report["window_measurements"]["rr_only"]["context_independent"]["peak_allocated_mb"] = None
     with pytest.raises(ValueError, match="peak memory"):
         supplemental.validate_supplemental_g5_report(
             report, path, config, require_approved=False
@@ -237,3 +261,41 @@ def test_supplemental_matrix_runs_the_a16_unique_condition_design():
     assert "--model rr_only" in source
     assert "--supplemental-config" in source
     assert "analyze_supplemental.py" in source
+
+
+
+def test_complete_g5_measurement_report_is_accepted_by_g4_budget_calculator(tmp_path):
+    path, config = make_config(tmp_path)
+    report = make_g5_report("commit-a", supplemental.sha256_file(path))
+
+    supplemental.validate_supplemental_g5_report(
+        report, path, config, require_approved=False
+    )
+    estimate = calculate_supplemental_upper_bounds(
+        report, max_epochs=60, seed_count=5, lr_count=3
+    )
+
+    assert estimate["unique_fitted_condition_count"] == 9
+    assert set(estimate["per_model_window_seconds"]) == {
+        "multiscale_cnn:0.8",
+        "multiscale_cnn:3",
+        "multiscale_cnn:6",
+        "multiscale_cnn:12",
+        "multiscale_cnn_rr:0.8",
+        "multiscale_cnn_rr:3",
+        "multiscale_cnn_rr:6",
+        "multiscale_cnn_rr:12",
+        "rr_only:context_independent",
+    }
+
+
+def test_g5_rejects_context_map_that_would_break_g4_approval(tmp_path, monkeypatch):
+    path, config = make_config(tmp_path)
+    monkeypatch.setattr(supplemental, "get_git_commit", lambda: "commit-a")
+    report = make_g5_report("commit-a", supplemental.sha256_file(path))
+    report["contexts_by_model"]["rr_only"] = ["3"]
+
+    with pytest.raises(RuntimeError, match="context metadata differs"):
+        supplemental.validate_supplemental_g5_report(
+            report, path, config, require_approved=False
+        )

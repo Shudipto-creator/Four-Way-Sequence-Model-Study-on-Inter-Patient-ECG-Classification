@@ -15,6 +15,8 @@ from ecgstudy.supplemental import (
     SUPPLEMENTAL_MODEL_NAMES,
     SUPPLEMENTAL_WAVEFORM_MODELS,
     SUPPLEMENTAL_WINDOWS,
+    SUPPLEMENTAL_CONTEXT_KEYS,
+    SUPPLEMENTAL_LR_SELECTION_KEYS,
     build_supplemental_datasets,
     build_supplemental_loaders,
     validate_rr_feature_artifacts,
@@ -131,6 +133,10 @@ def main():
         "primary_classes": list(config["data"]["mitbih"]["primary_classes"]),
         "models": {},
         "window_measurements": {name: {} for name in SUPPLEMENTAL_MODEL_NAMES},
+        "contexts_by_model": {
+            name: list(keys) for name, keys in SUPPLEMENTAL_CONTEXT_KEYS.items()
+        },
+        "learning_rate_selection_key_by_model": dict(SUPPLEMENTAL_LR_SELECTION_KEYS),
         "windows_seconds": list(SUPPLEMENTAL_WINDOWS),
         "seed": int(args.seed),
         "hardware": hardware,
@@ -164,17 +170,20 @@ def main():
             result = _measure_one(
                 config, args.config, index_path, rr_artifacts, model_name, window, args.seed
             )
-            results["window_measurements"][model_name][str(float(window))] = result
+            context_key = format(float(window), "g")
+            results["window_measurements"][model_name][context_key] = result
             print(model_name, window, result)
 
     rr_result = _measure_one(
         config, args.config, index_path, rr_artifacts, "rr_only", 3.0, args.seed
     )
-    results["window_measurements"]["rr_only"]["3.0"] = rr_result
+    rr_context_key = SUPPLEMENTAL_CONTEXT_KEYS["rr_only"][0]
+    results["window_measurements"]["rr_only"][rr_context_key] = rr_result
     print("rr_only", 3.0, rr_result)
 
     for model_name in SUPPLEMENTAL_MODEL_NAMES:
-        reference = results["window_measurements"][model_name]["3.0"]
+        reference_key = SUPPLEMENTAL_LR_SELECTION_KEYS[model_name]
+        reference = results["window_measurements"][model_name][reference_key]
         results["models"][model_name] = reference
 
     target = Path(args.output)
