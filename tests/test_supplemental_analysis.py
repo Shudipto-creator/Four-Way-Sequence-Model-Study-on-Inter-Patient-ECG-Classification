@@ -28,6 +28,7 @@ def _load_script(name: str):
 _PROFILE = _load_script("profile_supplemental")
 _ANALYSIS = _load_script("analyze_supplemental")
 count_conv_linear_macs = _PROFILE.count_conv_linear_macs
+MAC_OPERATOR_SCOPE = _PROFILE.MAC_OPERATOR_SCOPE
 _load_predictions = _ANALYSIS._load_predictions
 prediction_context_key = _ANALYSIS.prediction_context_key
 validate_identity_matrix = _ANALYSIS.validate_identity_matrix
@@ -186,3 +187,9 @@ def test_load_predictions_rejects_empty_subject_identity(tmp_path):
     )
     with pytest.raises(ValueError, match="blank"):
         _load_predictions(path)
+
+
+def test_profile_csv_and_json_share_one_mac_operator_scope():
+    assert "Conv1d and Linear" in MAC_OPERATOR_SCOPE
+    assert "normalization" in MAC_OPERATOR_SCOPE
+    assert "unsupported operators" in MAC_OPERATOR_SCOPE

@@ -243,3 +243,13 @@ def test_supplemental_learning_rate_payload_rejects_stale_context_map():
     payload["contexts_by_model"]["rr_only"] = ["3", "6"]
     with pytest.raises(RuntimeError, match="stale context metadata"):
         validate_supplemental_learning_rate_payload(context, payload)
+
+
+def test_supplemental_learning_rate_payload_rejects_stale_grid():
+    from ecgstudy.supplemental import validate_supplemental_learning_rate_payload
+
+    context = _supplemental_context_for_lr_tests()
+    payload = _valid_lr_payload()
+    payload["learning_rate_grid"] = [0.01, 0.005, 0.002]
+    with pytest.raises(RuntimeError, match="stale learning rate grid"):
+        validate_supplemental_learning_rate_payload(context, payload)

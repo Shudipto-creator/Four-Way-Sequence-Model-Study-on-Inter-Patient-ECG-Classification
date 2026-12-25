@@ -23,6 +23,12 @@ from ecgstudy.supplemental import (
 from ecgstudy.utils import get_hardware_info, sha256_file, utc_timestamp, write_json_atomic
 
 
+MAC_OPERATOR_SCOPE = (
+    "Conv1d and Linear multiply accumulates only. Excludes normalization, activation, "
+    "pooling, residual addition, data movement and unsupported operators."
+)
+
+
 PROFILE_COLUMNS = [
     "model", "window_s", "context_behavior", "reference_window_s",
     "batch_size", "seed", "latency_ms_median",
@@ -87,10 +93,7 @@ def count_conv_linear_macs(
     return {
         "macs_per_batch": int(total_macs),
         "macs_per_example": float(total_macs / batch_size),
-        "operator_scope": (
-            "Conv1d and Linear multiply accumulates only. Excludes normalization, "
-            "activation, pooling, residual addition, data movement and unsupported operators."
-        ),
+        "operator_scope": MAC_OPERATOR_SCOPE,
     }
 
 
@@ -242,10 +245,7 @@ def main() -> None:
         "csv_sha256": sha256_file(output_csv),
         "learning_rate_selection_seed": seed,
         "mac_counter": "torch forward hooks on Conv1d and Linear modules",
-        "mac_operator_scope": (
-            "Conv1d and Linear MACs only. Normalization, activation, pooling, "
-            "residual addition, memory movement and unsupported ops are excluded."
-        ),
+        "mac_operator_scope": MAC_OPERATOR_SCOPE,
         "hardware": get_hardware_info(),
         "csv_file": str(output_csv),
     })

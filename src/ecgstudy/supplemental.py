@@ -425,6 +425,12 @@ def validate_supplemental_learning_rate_payload(
                 f"Supplemental learning rate artifact has stale or mismatched {key}: "
                 f"{payload.get(key)!r}, expected {expected!r}."
             )
+    expected_grid = [float(value) for value in context["learning_rate_grid"]]
+    observed_grid = payload.get("learning_rate_grid")
+    if not isinstance(observed_grid, list) or [
+        float(value) for value in observed_grid
+    ] != expected_grid:
+        raise RuntimeError("Supplemental learning rate artifact has a stale learning rate grid.")
     expected_contexts = {
         name: list(supplemental_context_keys(context, name))
         for name in context["models"]
