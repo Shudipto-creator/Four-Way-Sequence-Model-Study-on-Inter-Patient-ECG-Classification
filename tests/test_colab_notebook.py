@@ -90,3 +90,18 @@ def test_colab_full_matrix_launch_is_guarded_and_has_a_persistent_log():
             break
     assert guarded_launch, "Full experiment launch must remain behind the disabled approval flag."
 
+
+
+
+def test_colab_notebook_pins_audited_four_class_source_revision():
+    notebook = load_notebook()
+    notebook_text = "\n".join(
+        "".join(cell.get("source", [])) for cell in notebook["cells"]
+    )
+    code_text = "\n".join(code_cells(notebook))
+    expected_commit = "991de8bcbd0da1863cdc5ec92e56c380bff2490973de8b68735540431d4ac5b2"
+
+    assert f"`{expected_commit}`" in notebook_text
+    assert f'SOURCE_REF = "{expected_commit}"' in code_text
+    assert "if tuple(logits.shape) != (2, 4):" in code_text
+    assert "if tuple(logits.shape) != (2, 5):" not in code_text
