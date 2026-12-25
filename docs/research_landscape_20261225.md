@@ -71,7 +71,7 @@ The original patient-cluster bootstrap averages fixed seeds and therefore condit
 
 ### 6. Multiplicity and decision rules
 
-Do not interpret an interval containing zero as proof of equivalence or non-inferiority. H5(a) is descriptive only: the proposed 0.05 absolute probe accuracy margin was retired because it had no task specific justification. H5(a) cannot produce an equivalence or non-inferiority verdict. H5(c) is a separate MIT-BIH macro F1 comparison and retains the 0.01 margin stated in the original hypothesis. The family of pairwise model comparisons and context contrasts still needs an explicit multiplicity plan before final results are inspected. Report exploratory contrasts as exploratory.
+Do not interpret an interval containing zero as proof of equivalence or non-inferiority. H5(a) is descriptive only: the proposed 0.05 absolute probe accuracy margin was retired because it had no task specific justification. H5(a) cannot produce an equivalence or non-inferiority verdict. H5(c) is a separate strict-subject MIT-BIH macro F1 comparison and retains the 0.01 margin stated in the original hypothesis. Its decision uses the paired crossed patient and training-seed interval and requires the full registered seed set; reduced seed tiers are inconclusive. The family of pairwise model comparisons and context contrasts still needs an explicit multiplicity plan before final results are inspected. Report exploratory contrasts as exploratory.
 
 ### 7. Independent validation
 

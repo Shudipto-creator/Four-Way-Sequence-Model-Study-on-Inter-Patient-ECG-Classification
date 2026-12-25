@@ -7,7 +7,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from ecgstudy.utils import get_git_commit, utc_timestamp, validate_artifact_revision
+from ecgstudy.utils import get_git_commit, load_yaml, utc_timestamp, validate_artifact_revision
 
 
 def read_csv(path: Path) -> pd.DataFrame:
@@ -40,6 +40,116 @@ def verdict(status: str, evidence: str, hypothesis: str, title: str) -> dict:
     }
 
 
+def h5c_noninferiority_verdict(
+    crossed: pd.DataFrame,
+    expected_seed_ids: tuple[int, ...] | list[int],
+    margin: float = 0.01,
+) -> tuple[str, str]:
+    """Apply H5(c) to strict-subject crossed patient and training-seed intervals."""
+    expected = {int(value) for value in expected_seed_ids}
+    if not expected or len(expected) != len(expected_seed_ids):
+        raise ValueError("Expected seed IDs must be a non-empty unique sequence.")
+    if not np.isfinite(margin) or margin <= 0:
+        raise ValueError("The non-inferiority margin must be finite and positive.")
+    if crossed.empty:
+        return "not_evaluated", "No crossed patient and training-seed bootstrap results are available."
+
+    required = {
+        "protocol", "window_s", "model_a", "model_b", "difference",
+        "ci_low", "ci_high", "seed_ids", "n_seeds", "interval_type",
+    }
+    missing = required - set(crossed.columns)
+    if missing:
+        raise ValueError(
+            f"Crossed bootstrap results are missing fields: {sorted(missing)}"
+        )
+
+    data = crossed.loc[
+        (crossed["protocol"].astype(str) == "strict_subject")
+        & (pd.to_numeric(crossed["window_s"], errors="coerce") == 12.0)
+    ].copy()
+    data["family_a"] = data["model_a"].map(family)
+    data["family_b"] = data["model_b"].map(family)
+    selected = data.loc[
+        ((data["family_a"] == "hybrid") & (data["family_b"] == "mamba"))
+        | ((data["family_a"] == "mamba") & (data["family_b"] == "hybrid"))
+    ].copy()
+    if selected.empty:
+        return (
+            "not_evaluated",
+            "No strict-subject 12 second full hybrid versus Mamba crossed bootstrap interval is available.",
+        )
+
+    expected_interval = "paired crossed patient and training-seed percentile bootstrap"
+    if not selected["interval_type"].astype(str).eq(expected_interval).all():
+        return (
+            "not_evaluated",
+            "H5(c) requires the paired crossed patient and training-seed percentile bootstrap, "
+            "not a patient-only interval.",
+        )
+
+    def parse_seed_ids(value) -> set[int]:
+        try:
+            return {
+                int(item.strip())
+                for item in str(value).split(",")
+                if item.strip()
+            }
+        except (TypeError, ValueError):
+            return set()
+
+    observed_seed_sets = [parse_seed_ids(value) for value in selected["seed_ids"].tolist()]
+    recorded_counts = pd.to_numeric(selected["n_seeds"], errors="coerce")
+    complete_seed_coverage = all(
+        seed_set == expected for seed_set in observed_seed_sets
+    ) and bool(recorded_counts.eq(len(expected)).all())
+    if not complete_seed_coverage:
+        observed = [sorted(seed_set) for seed_set in observed_seed_sets]
+        return (
+            "inconclusive",
+            f"H5(c) needs every registered training seed {sorted(expected)} for a confirmatory "
+            f"non-inferiority decision. Observed seed sets: {observed}. "
+            "Reduced seed tiers are exploratory and cannot confirm non-inferiority.",
+        )
+
+    selected["hybrid_ci_low"] = np.where(
+        selected["family_a"] == "hybrid",
+        pd.to_numeric(selected["ci_low"], errors="coerce"),
+        -pd.to_numeric(selected["ci_high"], errors="coerce"),
+    )
+    selected["hybrid_ci_high"] = np.where(
+        selected["family_a"] == "hybrid",
+        pd.to_numeric(selected["ci_high"], errors="coerce"),
+        -pd.to_numeric(selected["ci_low"], errors="coerce"),
+    )
+    selected["hybrid_minus_mamba"] = np.where(
+        selected["family_a"] == "hybrid",
+        pd.to_numeric(selected["difference"], errors="coerce"),
+        -pd.to_numeric(selected["difference"], errors="coerce"),
+    )
+    bounds = selected[["hybrid_ci_low", "hybrid_ci_high"]].to_numpy(dtype=float)
+    if not np.isfinite(bounds).all():
+        return "inconclusive", "Crossed bootstrap interval bounds are missing or non-finite."
+
+    if selected["hybrid_ci_low"].gt(-margin).all():
+        status = "confirmed"
+    elif selected["hybrid_ci_high"].lt(-margin).any():
+        status = "rejected"
+    else:
+        status = "inconclusive"
+
+    evidence = (
+        f"Strict-subject, 12 second paired crossed patient and training-seed bootstrap. "
+        f"The pre-registered absolute macro-F1 margin is {margin:.3f}. "
+        "Non-inferiority requires every hybrid-minus-Mamba lower confidence bound "
+        "to be strictly greater than the negative margin. "
+        + str(selected[
+            ["hybrid_minus_mamba", "hybrid_ci_low", "hybrid_ci_high", "seed_ids", "n_seeds"]
+        ].to_dict("records"))
+    )
+    return status, evidence
+
+
 def result_rows():
     return []
 
@@ -47,7 +157,12 @@ def result_rows():
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--results", default="results")
+    parser.add_argument("--config", default="configs/base.yaml")
     args = parser.parse_args()
+    config = load_yaml(args.config)
+    expected_seed_ids = tuple(int(value) for value in config.get("seeds", ()))
+    if not expected_seed_ids or len(expected_seed_ids) != len(set(expected_seed_ids)):
+        raise ValueError("The configuration must register unique training seed IDs.")
     root = Path(args.results)
     stats = root / "statistics"
     stats.mkdir(parents=True, exist_ok=True)
@@ -64,11 +179,13 @@ def main():
         ))
     else:
         primary = context.loc[
-            (context["short_window_s"] == 0.8)
+            (context["protocol"].astype(str) == "strict_subject")
+            & (context["short_window_s"] == 0.8)
             & (context["long_window_s"] == 3.0)
         ].copy()
         class_primary = class_gain.loc[
-            (class_gain["short_window_s"] == 0.8)
+            (class_gain["protocol"].astype(str) == "strict_subject")
+            & (class_gain["short_window_s"] == 0.8)
             & (class_gain["long_window_s"] == 3.0)
         ].copy()
         expected_models = {"bilstm", "transformer", "mamba", "hybrid"}
@@ -84,8 +201,10 @@ def main():
                 largest_s += 1
         all_positive = complete and positive == len(expected_models)
         all_s_largest = complete and largest_s == len(expected_models)
-        no_positive = positive == 0
-        if all_positive and all_s_largest:
+        no_positive = complete and positive == 0
+        if not complete or primary.empty or class_primary.empty:
+            status = "not_evaluated"
+        elif all_positive and all_s_largest:
             status = "confirmed"
         elif no_positive:
             status = "rejected"
@@ -95,7 +214,7 @@ def main():
             status,
             f"Positive 95% cluster intervals: {positive}/4 model families. "
             f"S class had the largest mean F1 gain in {largest_s}/4 families. "
-            "Only matched seeds and patient groups are used.",
+            "Only strict-subject results, matched seeds, and patient groups are used.",
             "H1", "For every model, longer context improves macro F1 and S gains most",
         ))
 
@@ -111,8 +230,11 @@ def main():
         h2["family_a"] = h2["model_a"].map(family)
         h2["family_b"] = h2["model_b"].map(family)
         selected = h2.loc[
-            ((h2["family_a"] == "mamba") & (h2["family_b"] == "transformer"))
-            | ((h2["family_a"] == "transformer") & (h2["family_b"] == "mamba"))
+            (h2["protocol"].astype(str) == "strict_subject")
+            & (
+                ((h2["family_a"] == "mamba") & (h2["family_b"] == "transformer"))
+                | ((h2["family_a"] == "transformer") & (h2["family_b"] == "mamba"))
+            )
         ].copy()
         if (
             selected.empty
@@ -317,46 +439,15 @@ def main():
             "Local only hybrid does not beat Mamba on long-distance recall",
         ))
 
-    # H5(c): hybrid versus Mamba at 12 seconds, with a non-inferiority margin of 0.01.
-    if paired.empty:
-        status, evidence = "not_evaluated", "No paired MIT-BIH model comparisons are available."
-    else:
-        mit = paired.copy()
-        mit["family_a"] = mit["model_a"].map(family)
-        mit["family_b"] = mit["model_b"].map(family)
-        selected = mit.loc[
-            (mit["window_s"] == 12.0)
-            & (((mit["family_a"] == "hybrid") & (mit["family_b"] == "mamba"))
-               | ((mit["family_a"] == "mamba") & (mit["family_b"] == "hybrid")))
-        ].copy()
-        if selected.empty:
-            status, evidence = "not_evaluated", "No 12 second full hybrid versus Mamba paired interval."
-        else:
-            selected["hybrid_ci_low"] = np.where(
-                selected["family_a"] == "hybrid",
-                selected["ci_low"], -selected["ci_high"],
-            )
-            selected["hybrid_ci_high"] = np.where(
-                selected["family_a"] == "hybrid",
-                selected["ci_high"], -selected["ci_low"],
-            )
-            if selected["hybrid_ci_low"].gt(-0.01).all():
-                status = "confirmed"
-            elif selected["hybrid_ci_high"].lt(-0.01).any():
-                status = "rejected"
-            else:
-                status = "inconclusive"
-            evidence = (
-                "The 0.01 absolute macro-F1 tolerance is the original registered "
-                "analysis margin, not a clinical equivalence threshold. "
-                "Intervals must clear it to establish non-inferiority. "
-                + str(selected[
-                    ["difference", "hybrid_ci_low", "hybrid_ci_high", "n_seeds"]
-                ].to_dict("records"))
-            ).__str__()
+    # H5(c): the registered margin is evaluated only on strict-subject crossed
+    # patient and training-seed intervals and the complete pre-registered seed set.
+    crossed = read_csv(stats / "paired_crossed_patient_seed_bootstrap.csv")
+    status, evidence = h5c_noninferiority_verdict(
+        crossed, expected_seed_ids, margin=0.01
+    )
     rows.append(verdict(
         status, evidence, "H5c",
-        "At 12 seconds, hybrid macro F1 is not worse than Mamba by more than 0.01",
+        "At 12 seconds, strict-subject hybrid macro F1 is not worse than Mamba by more than 0.01",
     ))
 
     # H5(d): compare slopes only within the same GPU, batch size and Mamba implementation.
