@@ -202,7 +202,7 @@ RR features include future annotation timing. RR based results are offline, anno
 | RR feature derivation and train only scaling | Implemented, feature artifacts not yet generated on the frozen revision |
 | RR only context handling | One context independent model per seed, predictions reused for waveform context comparisons |
 | Supplemental G2, G3, G4, approval, LR selection and run scripts | Implemented, gates and training not yet executed |
-| Current GitHub Actions run | 262 tests passed, parameter spread 7.119 percent, four class demo and report smoke tests passed |
+| Current GitHub Actions run | 303 tests passed, parameter spread 7.119 percent, four class demo and report smoke tests passed |
 | Full MIT BIH and PTB XL experiments | Not run |
 | Empirical model scores | Not available |
 
