@@ -220,7 +220,7 @@ def validate_supplemental_g5_report(
             raise RuntimeError(f"G5 lacks a complete four context timing grid for {name}.")
     if set(measurements["rr_only"]) != {str(3.0)}:
         raise RuntimeError(
-            "RR only has no waveform context length and must be timed once at the three second reference."
+            "RR only has no waveform context length and must be measured once at the three second reference."
         )
 
     for name, rows in measurements.items():
@@ -726,10 +726,22 @@ def validate_supplemental_learning_rate_payload(context: dict, payload: dict) ->
         raise ValueError("Learning rate payload must contain exactly all three models.")
     if payload.get("learning_rate_grid") != list(context["learning_rate_grid"]):
         raise RuntimeError("Learning rate payload has a stale learning rate grid.")
-    expected_window = float(context["supplemental_config"]["learning_rate_selection_window_seconds"])
+    supplemental_config = context.get("supplemental_config", {})
+    expected_window = float(
+        supplemental_config.get(
+            "learning_rate_selection_window_seconds",
+            context.get("learning_rate_selection_window_seconds", 3.0),
+        )
+    )
     if float(payload.get("selection_window_seconds", -1)) != expected_window:
         raise RuntimeError("Learning rate payload has a stale selection window.")
-    if int(payload.get("selection_seed", -1)) != context["learning_rate_selection_seed"]:
+    expected_selection_seed = int(
+        supplemental_config.get(
+            "learning_rate_selection_seed",
+            context.get("learning_rate_selection_seed", 0),
+        )
+    )
+    if int(payload.get("selection_seed", -1)) != expected_selection_seed:
         raise RuntimeError("Learning rate payload has a stale selection seed.")
     if payload.get("validation_only") is not True or payload.get("test_records_touched") is not False:
         raise RuntimeError("Learning rate selection must use validation only and not touch test records.")

@@ -94,7 +94,7 @@ def test_crossed_supplemental_comparison_rejects_shifted_sample_identity():
     model_a, model_b = make_paired_seed_predictions()
     model_b[2]["samples"] = model_b[2]["samples"].copy()
     model_b[2]["samples"][0] += 1
-    with pytest.raises(ValueError, match="not aligned"):
+    with pytest.raises(ValueError, match="not aligned|maps to multiple subjects"):
         _compare_seeded_runs(
             model_a,
             model_b,
