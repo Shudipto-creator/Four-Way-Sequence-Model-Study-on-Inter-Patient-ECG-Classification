@@ -264,8 +264,11 @@ def test_supplemental_matrix_runs_the_a16_unique_condition_design():
 
 
 
-def test_complete_g5_measurement_report_is_accepted_by_g4_budget_calculator(tmp_path):
+def test_complete_g5_measurement_report_is_accepted_by_g4_budget_calculator(
+    tmp_path, monkeypatch
+):
     path, config = make_config(tmp_path)
+    monkeypatch.setattr(supplemental, "get_git_commit", lambda: "commit-a")
     report = make_g5_report("commit-a", supplemental.sha256_file(path))
 
     supplemental.validate_supplemental_g5_report(
