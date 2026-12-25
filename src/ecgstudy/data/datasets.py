@@ -137,7 +137,8 @@ class MITBIHWindowDataset(Dataset):
             )
             if values.shape != (len(self.frame), len(RR_FEATURE_NAMES)):
                 raise ValueError(
-                    "RR features must have one nine value row per filtered dataset example; "
+                    "RR features must have one row per filtered dataset example, "
+                    "with nine values in each row; "
                     f"received {values.shape} for {len(self.frame)} examples."
                 )
             if identities.shape != expected_identities.shape or identities.dtype.kind not in "iu":
