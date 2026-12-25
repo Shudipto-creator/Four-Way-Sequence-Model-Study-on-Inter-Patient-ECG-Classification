@@ -806,7 +806,7 @@ def cluster_seed_averaged_monotonic_gap(
     for window in ordered_windows:
         a, b = predictions_a_by_window[window], predictions_b_by_window[window]
         if not a or set(a) != set(b):
-            raise ValueError(f"Both models need the same non-empty seed set at {window:g}s.")
+            raise ValueError(f"Both models must use the same complete training seed set at every window; mismatch at {window:g}s.")
         seed_sets.append(set(a))
         aligned_a[window], aligned_b[window] = {}, {}
         for run_seed in a:
