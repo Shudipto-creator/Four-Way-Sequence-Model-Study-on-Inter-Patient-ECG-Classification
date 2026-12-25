@@ -333,3 +333,66 @@ def read_supplemental_gate(
                 f"{report.get(key)!r}, expected {value!r}."
             )
     return report
+
+
+def validate_supplemental_learning_rate_payload(
+    context: dict[str, Any],
+    payload: dict[str, Any],
+) -> dict[str, float]:
+    """Validate validation-selected LR evidence for the exact supplemental study."""
+    if not isinstance(payload, dict):
+        raise ValueError("Supplemental learning rate artifact must be a mapping.")
+    expected_fields = {
+        "git_commit": context["git_commit"],
+        "base_config_sha256": context["base_config_sha256"],
+        "supplemental_config_sha256": context["supplemental_config_sha256"],
+        "selection_window_seconds": float(
+            context["supplemental_config"]["learning_rate_selection_window_seconds"]
+        ),
+        "selection_seed": int(
+            context["supplemental_config"]["learning_rate_selection_seed"]
+        ),
+    }
+    for key, expected in expected_fields.items():
+        if payload.get(key) != expected:
+            raise RuntimeError(
+                f"Supplemental learning rate artifact has stale or mismatched {key}: "
+                f"{payload.get(key)!r}, expected {expected!r}."
+            )
+    models = payload.get("models")
+    if not isinstance(models, dict) or set(models) != set(context["models"]):
+        raise ValueError("Supplemental learning rate artifact must contain exactly all three models.")
+
+    selected = {}
+    grid = tuple(float(value) for value in context["learning_rate_grid"])
+    for name in context["models"]:
+        result = models[name]
+        if not isinstance(result, dict):
+            raise ValueError(f"Supplemental learning rate result for {name} is invalid.")
+        rate = float(result.get("learning_rate", float("nan")))
+        if not np.isfinite(rate) or rate not in grid:
+            raise ValueError(f"Supplemental learning rate for {name} is outside the registered grid.")
+        trials = result.get("trials")
+        if not isinstance(trials, list) or len(trials) != len(grid):
+            raise ValueError(f"Supplemental learning rate trials are incomplete for {name}.")
+        observed_rates = [float(trial.get("learning_rate", float("nan"))) for trial in trials]
+        if sorted(observed_rates) != sorted(grid):
+            raise ValueError(f"Supplemental learning rate trials do not match the registered grid for {name}.")
+        scores = [float(trial.get("best_validation_macro_f1", float("nan"))) for trial in trials]
+        if not np.isfinite(np.asarray(scores, dtype=np.float64)).all():
+            raise ValueError(f"Supplemental validation scores are non finite for {name}.")
+        best_score = max(scores)
+        best_rates = [
+            float(trial["learning_rate"])
+            for trial in trials
+            if float(trial["best_validation_macro_f1"]) == best_score
+        ]
+        expected_rate = min(best_rates)
+        if rate != expected_rate:
+            raise ValueError(
+                f"Supplemental selected learning rate for {name} does not follow the "
+                "highest validation macro F1 and lower rate tie break."
+            )
+        selected[name] = rate
+    return selected
+
