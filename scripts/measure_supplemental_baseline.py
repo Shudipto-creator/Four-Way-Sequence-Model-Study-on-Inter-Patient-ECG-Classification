@@ -138,6 +138,10 @@ def main() -> None:
         "micro_batch_size": micro_batch,
         "accumulation_steps": accumulation,
         "learning_rate_used_for_timing": reference_lr,
+        "learning_rate_selection_window_seconds": float(
+            context["supplemental_config"]["learning_rate_selection_window_seconds"]
+        ),
+        "learning_rate_grid": list(context["learning_rate_grid"]),
         "parameter_inventory": inventory,
         "window_measurements": measurements,
         "test_records_touched": False,

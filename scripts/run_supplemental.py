@@ -83,7 +83,8 @@ def _rr_file_sha(context: dict, split: str, model_name: str) -> str:
 
 
 def _metadata_digest(context: dict) -> str:
-    return str(context["rr_metadata"].get("metadata_sha256", ""))
+    from ecgstudy.supplemental import supplemental_metadata_digest
+    return supplemental_metadata_digest(context)
 
 
 def main() -> None:

@@ -63,3 +63,72 @@ def test_supplemental_capacity_inventory_is_separate_and_reports_input_modes():
     assert inventory["rr_only"]["uses_rr_features"] is True
     assert all(row["trainable_parameters"] > 0 for row in inventory.values())
     assert all(row["num_classes"] == 4 for row in inventory.values())
+
+
+def _supplemental_context_for_lr_tests():
+    return {
+        "git_commit": "test_commit",
+        "base_config_sha256": "base_hash",
+        "supplemental_config_sha256": "supp_hash",
+        "supplemental_config": {
+            "learning_rate_selection_window_seconds": 3.0,
+            "learning_rate_selection_seed": 0,
+        },
+        "learning_rate_grid": (0.001, 0.0005, 0.0002),
+        "models": ("multiscale_cnn", "multiscale_cnn_rr", "rr_only"),
+    }
+
+
+def _valid_lr_payload():
+    return {
+        "git_commit": "test_commit",
+        "base_config_sha256": "base_hash",
+        "supplemental_config_sha256": "supp_hash",
+        "selection_window_seconds": 3.0,
+        "selection_seed": 0,
+        "models": {
+            name: {
+                "learning_rate": 0.0005,
+                "trials": [
+                    {"learning_rate": 0.001, "best_validation_macro_f1": 0.70},
+                    {"learning_rate": 0.0005, "best_validation_macro_f1": 0.80},
+                    {"learning_rate": 0.0002, "best_validation_macro_f1": 0.75},
+                ],
+            }
+            for name in ("multiscale_cnn", "multiscale_cnn_rr", "rr_only")
+        },
+    }
+
+
+def test_supplemental_learning_rate_payload_requires_exact_revision_and_model_set():
+    from ecgstudy.supplemental import validate_supplemental_learning_rate_payload
+
+    context = _supplemental_context_for_lr_tests()
+    payload = _valid_lr_payload()
+    selected = validate_supplemental_learning_rate_payload(context, payload)
+    assert selected == {
+        "multiscale_cnn": 0.0005,
+        "multiscale_cnn_rr": 0.0005,
+        "rr_only": 0.0005,
+    }
+
+    stale = dict(payload)
+    stale["git_commit"] = "stale_commit"
+    with pytest.raises(RuntimeError, match="git_commit"):
+        validate_supplemental_learning_rate_payload(context, stale)
+
+    incomplete = dict(payload)
+    incomplete["models"] = {"multiscale_cnn": payload["models"]["multiscale_cnn"]}
+    with pytest.raises(ValueError, match="exactly all three models"):
+        validate_supplemental_learning_rate_payload(context, incomplete)
+
+
+def test_supplemental_learning_rate_payload_enforces_lower_rate_tie_break():
+    from ecgstudy.supplemental import validate_supplemental_learning_rate_payload
+
+    context = _supplemental_context_for_lr_tests()
+    payload = _valid_lr_payload()
+    payload["models"]["rr_only"]["trials"][0]["best_validation_macro_f1"] = 0.80
+    payload["models"]["rr_only"]["learning_rate"] = 0.001
+    with pytest.raises(ValueError, match="lower learning rate"):
+        validate_supplemental_learning_rate_payload(context, payload)

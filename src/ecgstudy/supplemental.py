@@ -335,6 +335,14 @@ def read_supplemental_gate(
     return report
 
 
+def supplemental_metadata_digest(context: dict[str, Any]) -> str:
+    """Hash the exact persisted RR feature metadata file used by this run."""
+    path = Path(context["rr_metadata_path"])
+    if not path.is_file():
+        raise FileNotFoundError(f"RR feature metadata is missing: {path}")
+    return sha256_file(path)
+
+
 def validate_supplemental_learning_rate_payload(
     context: dict[str, Any],
     payload: dict[str, Any],
