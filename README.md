@@ -194,3 +194,6 @@ python scripts/approve_compute_tier.py --tier C --reason "Document the measured 
 ~~~
 
 The full orchestration command checks that the G4 approved tier matches its argument. It also reruns the parameter check and training-only overfit gate before launching the experiment matrix.
+
+
+- The draft research audit requires a multi-scale CNN, waveform plus RR, and annotation-assisted RR-only supplemental controls before final training. The RR-only control is offline and uses reference beat locations, not a deployable QRS detector.

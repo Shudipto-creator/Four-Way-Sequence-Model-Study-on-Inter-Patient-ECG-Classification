@@ -49,3 +49,17 @@ Because removing a component also changes model capacity, these ablations are co
 ### CI demo contract
 
 7. The CI synthetic demonstration previously exercised five labels while the MIT BIH research protocol had been amended to four classes. The demo now uses exactly N, S, V, F, builds four output logits, and tests the four by four confusion matrix. This remains a synthetic software smoke test, not evidence of predictive performance.
+
+
+### Updated baseline design after the 2026 literature check
+
+The baseline requirement is now specific:
+
+- A multi-scale 1D CNN must use the same strict-subject split, four-class N/S/V/F targets, context lengths, five seeds, optimizer family, epoch and early-stopping limits, and validation-only selection as the four primary models. A multi-scale morphology design is needed; a deliberately weak one-layer CNN is not an adequate comparator.
+- Add a waveform plus RR feature control and an RR-only diagnostic control. Derive the RR sequence from sample positions of all AAMI beat annotations, including Q beats, without reading annotation symbols or target labels into the feature values. The current task already uses reference beat locations, but the next RR interval is future information. Label this control oracle, offline and annotation assisted. It is not a deployable detector.
+- A deployable timing comparison requires a separate, frozen QRS detector and causal feature availability. It must not use reference test annotations to calculate timing.
+- Apply identical feature scaling, missingness masks, class weighting and training-only balancing. Fit all imputation and scaling parameters on development records only. Report per-class metrics and subject support.
+- Match parameter and compute budgets transparently. Report trainable parameters, MACs or FLOPs, peak memory, latency and training time. A similar parameter count alone does not make the optimization budgets equivalent.
+- Keep these baseline results as a supplemental comparison. Do not silently add them to the registered four-family H1 and H2 tests or reinterpret the existing H5 hypotheses.
+
+The 2026 medRxiv study by Alforja and Aban is a relevant waveform, RR and context design reference, but it reports one training run per condition and the conventional 22-record split. The patient-grouped 2026 Frontiers article includes a CNN baseline and external INCART testing but uses a different five-class protocol. Neither source supplies a directly comparable result for this four-class strict-subject experiment.
