@@ -60,6 +60,20 @@ def load_supplemental_context(
     windows = tuple(float(value) for value in supplemental.get("windows_seconds", ()))
     if windows != (0.8, 3.0, 6.0, 12.0):
         raise ValueError("Supplemental windows must be exactly 0.8, 3, 6 and 12 seconds.")
+    context_independent_models = tuple(
+        str(value) for value in supplemental.get("context_independent_models", ())
+    )
+    if context_independent_models != ("rr_only",):
+        raise ValueError(
+            "Only rr_only is context independent because it receives no waveform input."
+        )
+    context_independent_reference_window = float(
+        supplemental.get("context_independent_reference_window_seconds", float("nan"))
+    )
+    if context_independent_reference_window not in windows:
+        raise ValueError(
+            "The context independent RR reference window must be one of the registered windows."
+        )
     seeds = tuple(int(value) for value in supplemental.get("seeds", ()))
     if seeds != (0, 1, 2, 3, 4):
         raise ValueError("Supplemental confirmatory runs require seeds 0, 1, 2, 3 and 4.")
@@ -147,6 +161,8 @@ def load_supplemental_context(
         "primary_classes": classes,
         "models": names,
         "windows_seconds": windows,
+        "context_independent_models": context_independent_models,
+        "context_independent_reference_window_seconds": context_independent_reference_window,
         "seeds": seeds,
         "learning_rate_grid": learning_rates,
         "processed_dir": processed_dir,
@@ -159,6 +175,38 @@ def load_supplemental_context(
         "supplemental_root": supplemental_root(base),
         "gate_directory": gate_directory(base),
     }
+
+
+
+
+def supplemental_context_keys(
+    context: dict[str, Any],
+    model_name: str,
+) -> tuple[str, ...]:
+    """Return actual fitted contexts, excluding redundant RR-only repetitions."""
+    if model_name not in context["models"]:
+        raise ValueError(f"Unknown supplemental model: {model_name}")
+    if model_name in context["context_independent_models"]:
+        return ("context_independent",)
+    return tuple(format(float(value), "g") for value in context["windows_seconds"])
+
+
+def supplemental_reference_window(
+    context: dict[str, Any],
+    model_name: str,
+    context_key: str,
+) -> float:
+    """Resolve the window used to construct a dataset for one model context key."""
+    if context_key == "context_independent":
+        if model_name not in context["context_independent_models"]:
+            raise ValueError(f"{model_name} cannot use a context independent run key.")
+        return float(context["context_independent_reference_window_seconds"])
+    window = float(context_key)
+    if window not in context["windows_seconds"]:
+        raise ValueError(f"Unregistered supplemental waveform context: {context_key}")
+    if model_name in context["context_independent_models"]:
+        raise ValueError(f"{model_name} must use its context independent run key.")
+    return window
 
 
 def rr_feature_path(context: dict[str, Any], split: str) -> Path:
@@ -266,6 +314,11 @@ def supplemental_capacity_inventory(context: dict[str, Any]) -> dict[str, dict]:
             "registered_parameter_tensors": len(parameters),
             "uses_waveform": name != "rr_only",
             "uses_rr_features": name != "multiscale_cnn",
+            "context_behavior": (
+                "context_invariant"
+                if name in context.get("context_independent_models", ())
+                else "context_dependent"
+            ),
             "num_classes": len(context["primary_classes"]),
             "class_names": list(context["primary_classes"]),
         }

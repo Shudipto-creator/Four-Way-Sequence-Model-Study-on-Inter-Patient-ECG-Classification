@@ -152,3 +152,14 @@ No performance value, confidence interval, fitted slope, or figure derived from 
 **Fairness and reporting.** Use identical patient splits, class weighting policy, training-only sampling, validation selection budget and five-seed reporting. Fit feature scaling and imputation on development data only. Report per-class precision, recall and F1, patient support, seed variability, parameter count, MACs or FLOPs, memory, latency and training time. Parameter count alone is not sufficient to claim equal compute or equal optimization budget. Do not tune thresholds, missing-value handling or QRS detection on test subjects.
 
 **Effect.** This amendment adds supplemental baselines and clarifies their inference target. It does not change the original four primary architectures or their registered confirmatory hypotheses. No training, test evaluation, or empirical result is created by this amendment.
+
+
+## Amendment A16, 2026-12-25: treat RR-only as context independent
+
+**Issue.** The RR-only control receives annotation-derived timing features and no waveform samples. Its inputs therefore do not depend on the 0.8, 3, 6, or 12 second waveform window. Training four nominal window variants would repeat the same feature data and architecture, create redundant runs, and risk implying that the RR-only model was independently evaluated at four waveform contexts.
+
+**Decision.** Train the RR-only model once per registered seed using the 3 second reference setting for data-loader compatibility. Label the run as `context_independent`, record the 3 second value only as its loader reference, and reuse that seed's exact predictions in paired descriptive comparisons against the waveform models at each of the four waveform contexts. Do not count the reused prediction archive as four separate RR-only runs. The multi-scale CNN and waveform plus RR models continue to train at all four registered waveform contexts.
+
+**Compute and reporting.** G4 timing, final run counts, checkpoint counts, inference profiling, and summary tables must contain one RR-only context independent condition per seed. Comparisons at each waveform context must disclose that the same RR-only seed predictions are reused. These repeated pairwise contrasts are dependent and remain exploratory. They do not create four independent estimates of an RR-only context effect.
+
+**Effect.** The supplemental run matrix contains 2 x 4 x 5 waveform model runs plus 1 x 5 RR-only runs, for 45 fitted runs rather than 60. The original four primary model matrix, H1, H2, H5(a), and H5(c) are unchanged. All supplemental G2, G3, G4, learning rate, run, profile, and analysis artifacts must be regenerated on the amended source revision. No training is launched by this amendment.

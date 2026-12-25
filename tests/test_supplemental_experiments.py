@@ -162,3 +162,40 @@ def test_supplemental_model_architecture_is_loaded_from_supplemental_config():
     assert model.encoder.patch_size == 16
     assert model.encoder.branch_kernels == (5, 11, 21)
     assert model.encoder.output_norm.normalized_shape == (64,)
+
+
+def test_rr_only_is_context_independent_but_waveform_models_keep_all_contexts():
+    from ecgstudy.supplemental import (
+        supplemental_context_keys,
+        supplemental_reference_window,
+    )
+
+    context = {
+        "models": SUPPLEMENTAL_MODEL_NAMES,
+        "windows_seconds": (0.8, 3.0, 6.0, 12.0),
+        "context_independent_models": ("rr_only",),
+        "context_independent_reference_window_seconds": 3.0,
+    }
+    assert supplemental_context_keys(context, "multiscale_cnn") == (
+        "0.8", "3", "6", "12"
+    )
+    assert supplemental_context_keys(context, "multiscale_cnn_rr") == (
+        "0.8", "3", "6", "12"
+    )
+    assert supplemental_context_keys(context, "rr_only") == ("context_independent",)
+    assert supplemental_reference_window(context, "rr_only", "context_independent") == 3.0
+    assert supplemental_reference_window(context, "multiscale_cnn", "0.8") == 0.8
+
+
+def test_supplemental_context_rejects_claiming_waveform_models_are_context_independent():
+    from ecgstudy.supplemental import supplemental_context_keys
+
+    context = {
+        "models": SUPPLEMENTAL_MODEL_NAMES,
+        "windows_seconds": (0.8, 3.0, 6.0, 12.0),
+        "context_independent_models": ("multiscale_cnn",),
+        "context_independent_reference_window_seconds": 3.0,
+    }
+    with pytest.raises(ValueError, match="Unknown supplemental model") as error:
+        supplemental_context_keys(context, "unknown")
+    assert "unknown" in str(error.value)
