@@ -6,6 +6,8 @@ import numpy as np
 
 from ecgstudy.supplemental import (
     load_supplemental_context,
+    supplemental_context_keys,
+    supplemental_reference_window,
     read_supplemental_gate,
     write_supplemental_gate,
 )
@@ -56,6 +58,8 @@ def calculate_supplemental_upper_bounds(report: dict, max_epochs: int, seed_coun
         "learning_rate_selection_seconds_upper_bound": selection_seconds,
         "learning_rate_selection_hours_upper_bound": selection_seconds / 3600.0,
         "per_model_window_seconds": estimates,
+        "unique_fitted_condition_count": len(estimates),
+        "context_independent_models": report.get("context_independent_models", []),
         "seed_count": int(seed_count),
         "maximum_epochs_assumed": int(max_epochs),
         "not_included": [
@@ -80,11 +84,47 @@ def main() -> None:
     context = load_supplemental_context(
         args.config, args.supplemental_config, require_g1=True, require_rr=True
     )
-    read_supplemental_gate(context, "G2_capacity")
+    g2_report = read_supplemental_gate(context, "G2_capacity")
     read_supplemental_gate(context, "G3_overfit")
     report = read_supplemental_gate(
         context, "G4_compute", expected_status="measured_not_approved"
     )
+    expected_contexts = {
+        name: list(supplemental_context_keys(context, name))
+        for name in context["models"]
+    }
+    expected_loader_windows = {
+        name: {
+            key: supplemental_reference_window(context, name, key)
+            for key in expected_contexts[name]
+        }
+        for name in context["models"]
+    }
+    expected_selection_keys = {
+        name: (
+            "context_independent"
+            if name in context["context_independent_models"]
+            else format(
+                float(context["supplemental_config"]["learning_rate_selection_window_seconds"]),
+                "g",
+            )
+        )
+        for name in context["models"]
+    }
+    if report.get("contexts_by_model") != expected_contexts:
+        raise RuntimeError("G4 report context map does not match the approved supplemental config.")
+    if report.get("loader_windows_by_model") != expected_loader_windows:
+        raise RuntimeError("G4 report loader reference windows do not match the approved config.")
+    if report.get("learning_rate_selection_key_by_model") != expected_selection_keys:
+        raise RuntimeError("G4 learning rate timing keys do not match the approved model contexts.")
+    if report.get("parameter_inventory") != g2_report.get("models"):
+        raise RuntimeError("G4 parameter inventory does not match the supplemental G2 gate.")
+    if g2_report.get("contexts_by_model") != expected_contexts:
+        raise RuntimeError("Supplemental G2 context map does not match the current config.")
+    if g2_report.get("unique_fitted_condition_count") != sum(
+        len(values) for values in expected_contexts.values()
+    ):
+        raise RuntimeError("Supplemental G2 fitted condition count is invalid.")
     base_training = context["base_config"]["training"]
     bounds = calculate_supplemental_upper_bounds(
         report,

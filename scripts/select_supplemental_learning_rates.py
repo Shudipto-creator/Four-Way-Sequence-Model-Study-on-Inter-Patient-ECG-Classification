@@ -16,6 +16,7 @@ from ecgstudy.supplemental import (
     gate_report_path,
     load_supplemental_context,
     read_supplemental_gate,
+    supplemental_context_keys,
     supplemental_root,
 )
 from ecgstudy.train import Trainer, inverse_frequency_weights
@@ -120,6 +121,13 @@ def main() -> None:
         "learning_rate_grid": list(context["learning_rate_grid"]),
         "validation_only": True,
         "test_records_touched": False,
+        "contexts_by_model": {
+            name: list(supplemental_context_keys(context, name))
+            for name in context["models"]
+        },
+        "selection_loader_window_seconds": {
+            name: window for name in context["models"]
+        },
         "models": train_results,
     }
     target = supplemental_root(base) / "learning_rates.json"

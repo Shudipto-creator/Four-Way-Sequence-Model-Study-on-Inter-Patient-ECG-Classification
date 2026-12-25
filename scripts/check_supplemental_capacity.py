@@ -5,6 +5,7 @@ import argparse
 
 from ecgstudy.supplemental import (
     load_supplemental_context,
+    supplemental_context_keys,
     supplemental_capacity_inventory,
     write_supplemental_gate,
 )
@@ -32,6 +33,15 @@ def main() -> None:
         "timestamp": utc_timestamp(),
         "models": inventory,
         "windows_seconds": list(context["windows_seconds"]),
+        "contexts_by_model": {
+            name: list(supplemental_context_keys(context, name))
+            for name in context["models"]
+        },
+        "unique_fitted_condition_count": sum(
+            len(supplemental_context_keys(context, name))
+            for name in context["models"]
+        ),
+        "context_independent_models": list(context["context_independent_models"]),
         "seeds": list(context["seeds"]),
         "protocol": context["protocol"],
         "primary_classes": list(context["primary_classes"]),

@@ -425,6 +425,14 @@ def validate_supplemental_learning_rate_payload(
                 f"Supplemental learning rate artifact has stale or mismatched {key}: "
                 f"{payload.get(key)!r}, expected {expected!r}."
             )
+    expected_contexts = {
+        name: list(supplemental_context_keys(context, name))
+        for name in context["models"]
+    }
+    if payload.get("contexts_by_model") != expected_contexts:
+        raise RuntimeError("Supplemental learning rate artifact has stale context metadata.")
+    if payload.get("validation_only") is not True or payload.get("test_records_touched") is not False:
+        raise RuntimeError("Supplemental learning rate selection must use validation only and never touch test data.")
     models = payload.get("models")
     if not isinstance(models, dict) or set(models) != set(context["models"]):
         raise ValueError("Supplemental learning rate artifact must contain exactly all three models.")

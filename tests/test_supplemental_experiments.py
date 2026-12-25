@@ -73,7 +73,11 @@ def _supplemental_context_for_lr_tests():
         "supplemental_config": {
             "learning_rate_selection_window_seconds": 3.0,
             "learning_rate_selection_seed": 0,
+            "windows_seconds": (0.8, 3.0, 6.0, 12.0),
+            "context_independent_models": ("rr_only",),
         },
+        "windows_seconds": (0.8, 3.0, 6.0, 12.0),
+        "context_independent_models": ("rr_only",),
         "learning_rate_grid": (0.001, 0.0005, 0.0002),
         "models": ("multiscale_cnn", "multiscale_cnn_rr", "rr_only"),
     }
@@ -86,6 +90,13 @@ def _valid_lr_payload():
         "supplemental_config_sha256": "supp_hash",
         "selection_window_seconds": 3.0,
         "selection_seed": 0,
+        "validation_only": True,
+        "test_records_touched": False,
+        "contexts_by_model": {
+            "multiscale_cnn": ["0.8", "3", "6", "12"],
+            "multiscale_cnn_rr": ["0.8", "3", "6", "12"],
+            "rr_only": ["context_independent"],
+        },
         "models": {
             name: {
                 "learning_rate": 0.0005,
