@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 from pathlib import Path
 
 import numpy as np
@@ -21,6 +22,91 @@ ABLATIONS = [
     "mamba_only",
     "attention_only",
 ]
+
+
+EXPECTED_ACTIVE_COMPONENTS = {
+    "full": {
+        "mamba": True, "local": True, "summary": True,
+        "attention_projection": True, "gate_projection": True,
+    },
+    "local_only": {
+        "mamba": True, "local": True, "summary": False,
+        "attention_projection": True, "gate_projection": True,
+    },
+    "summary_only": {
+        "mamba": True, "local": False, "summary": True,
+        "attention_projection": True, "gate_projection": True,
+    },
+    "no_gate": {
+        "mamba": True, "local": True, "summary": True,
+        "attention_projection": True, "gate_projection": False,
+    },
+    "mamba_only": {
+        "mamba": True, "local": False, "summary": False,
+        "attention_projection": False, "gate_projection": False,
+    },
+    "attention_only": {
+        "mamba": False, "local": True, "summary": True,
+        "attention_projection": True, "gate_projection": False,
+    },
+}
+
+
+def validate_capacity_metadata(results_root: Path, row: pd.Series) -> int:
+    """Cross-check the ledger parameter count against the selected model metadata."""
+    run_id = str(row["run_id"])
+    path = results_root / "metadata" / f"{run_id}.json"
+    if not path.is_file():
+        raise FileNotFoundError(f"Missing selected-model capacity metadata for {run_id}: {path}")
+    try:
+        metadata = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ValueError(f"Invalid selected-model capacity metadata for {run_id}: {exc}") from exc
+
+    capacity = metadata.get("selected_model_capacity")
+    if not isinstance(capacity, dict):
+        raise ValueError(f"{run_id} lacks selected_model_capacity metadata.")
+    expected_model = str(row["model"])
+    expected_variant = str(row["variant"])
+    if str(capacity.get("model_name")) != expected_model:
+        raise ValueError(
+            f"{run_id} model metadata {capacity.get('model_name')!r} "
+            f"does not match ledger model {expected_model!r}."
+        )
+    if str(capacity.get("variant")) != expected_variant:
+        raise ValueError(
+            f"{run_id} architectural variant metadata {capacity.get('variant')!r} "
+            f"does not match ledger variant {expected_variant!r}."
+        )
+    if capacity.get("experiment_tag") not in (None, ""):
+        raise ValueError(
+            f"{run_id} is a tagged sensitivity run, not a registered component ablation."
+        )
+
+    try:
+        trainable_parameters = int(capacity["trainable_parameters"])
+        registered_parameters = int(capacity["registered_parameters"])
+        ledger_parameters = int(row["params"])
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ValueError(f"{run_id} has missing or invalid parameter counts.") from exc
+    if (
+        trainable_parameters < 1
+        or registered_parameters < trainable_parameters
+        or ledger_parameters != trainable_parameters
+    ):
+        raise ValueError(
+            f"{run_id} parameter counts disagree: ledger={ledger_parameters}, "
+            f"trainable={trainable_parameters}, registered={registered_parameters}."
+        )
+
+    active = capacity.get("active_components")
+    expected_active = EXPECTED_ACTIVE_COMPONENTS.get(expected_variant)
+    if expected_active is None or active != expected_active:
+        raise ValueError(
+            f"{run_id} active component inventory does not match variant "
+            f"{expected_variant!r}: expected {expected_active}, received {active}."
+        )
+    return trainable_parameters
 
 
 def load_predictions(path: Path):
@@ -82,20 +168,8 @@ def main():
                 full, ablation,
                 f"{protocol}, {window}s, seed {seed}, full versus {variant}",
             )
-            full_parameters = pd.to_numeric(
-                pd.Series([full_row.get("params")]), errors="coerce"
-            ).iloc[0]
-            ablation_parameters = pd.to_numeric(
-                pd.Series([ablation_row.get("params")]), errors="coerce"
-            ).iloc[0]
-            if (
-                not np.isfinite(full_parameters) or full_parameters <= 0
-                or not np.isfinite(ablation_parameters) or ablation_parameters <= 0
-            ):
-                raise ValueError(
-                    f"Missing or invalid parameter counts for full versus {variant}: "
-                    f"{full_row['run_id']} and {ablation_row['run_id']}"
-                )
+            full_parameters = validate_capacity_metadata(root, full_row)
+            ablation_parameters = validate_capacity_metadata(root, ablation_row)
 
             bootstrap = cluster_bootstrap_paired_macro_f1(
                 full["y_true"],
