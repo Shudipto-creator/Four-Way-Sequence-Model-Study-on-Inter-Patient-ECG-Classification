@@ -42,7 +42,7 @@ def crossed_row(
         "n_groups": 21,
         "interval_type": "paired crossed patient and training-seed percentile bootstrap",
         "confidence": 0.9916666666666667,
-        "n_resamples": 20000,
+        "n_resamples": 200000,
     }
 
 
@@ -139,7 +139,7 @@ def test_h5c_rejects_too_few_bootstrap_resamples():
     row["n_resamples"] = 500
     status, evidence = h5c_noninferiority_verdict(
         pd.DataFrame([row]), [0, 1, 2, 3, 4],
-        margin=0.01, minimum_resamples=20000,
+        margin=0.01, minimum_resamples=200000,
     )
     assert status == "not_evaluated"
     assert "at least 20000" in evidence
@@ -190,7 +190,7 @@ def probe_row(
         "n_seeds": n_seeds,
         "n_key_groups": 4,
         "n_filler_groups": 4,
-        "n_resamples": 20000,
+        "n_resamples": 200000,
         "confidence": 0.9916666666666667,
         "interval_type": "paired crossed dyadic-patient and training-seed percentile bootstrap",
     }
@@ -273,7 +273,7 @@ def test_h5a_rejects_wrong_confidence_level_and_resample_count():
     rows[0]["n_resamples"] = 500
     status, evidence = h5a_noninferiority_verdict(
         pd.DataFrame(rows), [0, 1, 2, 3, 4], EXPECTED_DISTANCES,
-        margin=0.05, minimum_resamples=20000,
+        margin=0.05, minimum_resamples=200000,
     )
     assert status == "not_evaluated"
     assert "at least 20000" in evidence

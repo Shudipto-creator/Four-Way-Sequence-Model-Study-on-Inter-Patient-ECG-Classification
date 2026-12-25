@@ -303,8 +303,8 @@ def h5a_noninferiority_verdict(
     expected_seed_ids: tuple[int, ...] | list[int],
     expected_distances: tuple[int, ...] | list[int],
     margin: float = 0.05,
-    expected_confidence: float = 0.95,
-    minimum_resamples: int = 2000,
+    expected_confidence: float = 0.9916666666666667,
+    minimum_resamples: int = 20000,
 ) -> tuple[str, str]:
     """Evaluate full Hybrid versus Transformer non-inferiority at every probe distance."""
     expected_seeds = {int(value) for value in expected_seed_ids}
