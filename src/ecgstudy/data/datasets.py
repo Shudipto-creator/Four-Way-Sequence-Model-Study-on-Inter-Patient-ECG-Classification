@@ -21,6 +21,7 @@ class MITBIHWindowDataset(Dataset):
         rr_features: np.ndarray | None = None,
         rr_feature_csv: str | Path | None = None,
         rr_feature_identities: np.ndarray | None = None,
+        include_waveform: bool = True,
     ):
         index_path = Path(index_csv)
         split_path = index_path.with_name(
@@ -160,6 +161,9 @@ class MITBIHWindowDataset(Dataset):
             self._rr_features = np.ascontiguousarray(values)
         if self._rr_features is not None:
             self.rr_feature_dim = len(RR_FEATURE_NAMES)
+        self.include_waveform = bool(include_waveform)
+        if not self.include_waveform and self._rr_features is None:
+            raise ValueError("Waveform disabled dataset mode requires RR features.")
         self.signal_dir = Path(signal_dir)
         self.length_samples = int(round(window_seconds * sampling_rate))
         self.window_seconds = float(window_seconds)
@@ -182,14 +186,20 @@ class MITBIHWindowDataset(Dataset):
     def __getitem__(self, index: int):
         row = self.frame.iloc[int(index)]
         record, sample = int(row.record), int(row["sample"])
-        window = extract_centered_window(self._signal(record), sample, self.length_samples)
-        x = torch.from_numpy(np.array(window, dtype=np.float32, copy=True)).unsqueeze(0)
+        if self.include_waveform:
+            window = extract_centered_window(self._signal(record), sample, self.length_samples)
+            x = torch.from_numpy(np.array(window, dtype=np.float32, copy=True)).unsqueeze(0)
+        else:
+            # Empty waveform placeholder keeps the shared Trainer batch contract.
+            # The RR only model must not read, transfer or process waveform samples.
+            x = torch.empty((0,), dtype=torch.float32)
         y = torch.tensor(self.label_to_id[str(row.label)], dtype=torch.long)
         metadata = {
             "record": record,
             "sample": sample,
             "subject_group": str(row.subject_group),
             "label": str(row.label),
+            "waveform_loaded": self.include_waveform,
         }
         if self._rr_features is not None:
             metadata["rr_features"] = torch.from_numpy(self._rr_features[int(index)].copy())

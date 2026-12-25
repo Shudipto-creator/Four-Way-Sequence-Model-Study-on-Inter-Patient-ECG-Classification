@@ -128,3 +128,37 @@ def test_primary_dataset_does_not_attach_rr_features_unless_explicitly_requested
     _x, _y, metadata = dataset[0]
     assert "rr_features" not in metadata
     assert dataset.rr_feature_dim == 0
+
+
+
+def test_rr_only_dataset_does_not_open_or_extract_waveform(tmp_path, monkeypatch):
+    from torch.utils.data import DataLoader
+
+    from ecgstudy.models.supplemental import build_supplemental_model
+
+    index_path, frame, signal_dir = write_split(tmp_path)
+    rr_path = tmp_path / "rr_features.csv"
+    make_rr_table(frame, rr_path)
+    dataset = MITBIHWindowDataset(
+        index_path, signal_dir, "train", 12.0, 360,
+        include_classes=("N", "S", "V"),
+        rr_feature_csv=rr_path,
+        include_waveform=False,
+    )
+
+    def forbidden_signal_read(_record):
+        raise AssertionError("RR only mode attempted to load a waveform record.")
+
+    monkeypatch.setattr(dataset, "_signal", forbidden_signal_read)
+    waveform_placeholder, target, metadata = dataset[0]
+    assert waveform_placeholder.shape == (0,)
+    assert target.item() in {0, 1, 2}
+    assert metadata["waveform_loaded"] is False
+    assert metadata["rr_features"].shape == (len(RR_FEATURE_NAMES),)
+
+    batch = next(iter(DataLoader(dataset, batch_size=2, shuffle=False)))
+    model = build_supplemental_model("rr_only", {
+        "model": {"d_model": 32, "patch_size": 8, "dropout": 0.0}
+    })
+    logits = model(batch[0], rr_features=batch[2]["rr_features"])
+    assert logits.shape == (2, 4)
