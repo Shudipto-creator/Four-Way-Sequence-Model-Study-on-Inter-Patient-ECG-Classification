@@ -232,6 +232,8 @@ def validate_supplemental_g5_report(
             _require_positive(item.get("peak_allocated_mb"), f"G5 peak memory for {context}")
 
     if require_approved:
+        if report.get("approved_by_source_revision") != expected_commit:
+            raise RuntimeError("G5 approval was written by a different source revision.")
         if report.get("status") != "approved_after_supplemental_budget_review":
             raise RuntimeError("G5 supplemental compute budget has not been approved.")
         tier = report.get("approved_tier")

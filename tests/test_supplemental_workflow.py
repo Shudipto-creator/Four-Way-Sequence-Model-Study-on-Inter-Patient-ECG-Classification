@@ -100,6 +100,7 @@ def test_g5_approved_tier_requires_its_exact_registered_contexts(tmp_path, monke
     monkeypatch.setattr(supplemental, "get_git_commit", lambda: "commit-a")
     report = make_g5_report("commit-a", supplemental.sha256_file(path))
     report["status"] = "approved_after_supplemental_budget_review"
+    report["approved_by_source_revision"] = "commit-a"
     report["approved_tier"] = "B"
     report["tier_estimate"] = {
         "selected_windows_seconds": [0.8, 3.0, 12.0]
