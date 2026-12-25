@@ -62,8 +62,8 @@ def h5c_noninferiority_verdict(
 
     required = {
         "protocol", "window_s", "model_a", "model_b", "variant_a", "variant_b",
-        "difference", "ci_low", "ci_high", "seed_ids", "n_seeds", "interval_type",
-        "confidence", "n_resamples",
+        "difference", "ci_low", "ci_high", "n_groups", "seed_ids", "n_seeds",
+        "interval_type", "confidence", "n_resamples",
     }
     missing = required - set(crossed.columns)
     if missing:
@@ -175,9 +175,27 @@ def h5c_noninferiority_verdict(
         pd.to_numeric(selected["difference"], errors="coerce"),
         -pd.to_numeric(selected["difference"], errors="coerce"),
     )
+    numeric_columns = [
+        "difference", "ci_low", "ci_high", "n_groups", "n_seeds",
+        "n_resamples", "confidence",
+    ]
+    numeric_values = selected[numeric_columns].apply(pd.to_numeric, errors="coerce")
+    if not np.isfinite(numeric_values.to_numpy(dtype=float)).all():
+        return "not_evaluated", "Crossed bootstrap metadata or interval values are non-finite."
+    if (numeric_values["n_groups"] < 2).any():
+        return "not_evaluated", "H5(c) requires at least two independent patient clusters."
+    if (numeric_values["ci_low"] > numeric_values["ci_high"]).any():
+        return "not_evaluated", "Crossed bootstrap confidence bounds are reversed."
+    if (
+        (numeric_values["ci_low"] < -1.0).any()
+        or (numeric_values["ci_high"] > 1.0).any()
+        or (numeric_values["difference"] < -1.0).any()
+        or (numeric_values["difference"] > 1.0).any()
+    ):
+        return "not_evaluated", "Macro-F1 difference or interval bounds fall outside [-1, 1]."
     bounds = selected[["hybrid_ci_low", "hybrid_ci_high"]].to_numpy(dtype=float)
-    if not np.isfinite(bounds).all():
-        return "inconclusive", "Crossed bootstrap interval bounds are missing or non-finite."
+    if not np.isfinite(bounds).all() or (bounds[:, 0] > bounds[:, 1]).any():
+        return "not_evaluated", "Oriented crossed bootstrap confidence bounds are invalid."
 
     if selected["hybrid_ci_low"].gt(-margin).all():
         status = "confirmed"

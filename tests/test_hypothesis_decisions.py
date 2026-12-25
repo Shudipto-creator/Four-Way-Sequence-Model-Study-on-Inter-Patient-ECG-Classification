@@ -36,6 +36,7 @@ def crossed_row(
         "ci_high": ci_high,
         "seed_ids": seed_ids,
         "n_seeds": n_seeds,
+        "n_groups": 21,
         "interval_type": "paired crossed patient and training-seed percentile bootstrap",
         "confidence": 0.95,
         "n_resamples": 2000,
@@ -206,3 +207,23 @@ def test_h5c_rejects_non_full_model_variants():
         pd.DataFrame([row]), [0, 1, 2, 3, 4], margin=0.01
     )
     assert status == "not_evaluated"
+
+
+
+def test_h5c_rejects_reversed_confidence_bounds():
+    row = crossed_row(ci_low=0.01, ci_high=-0.01)
+    status, evidence = h5c_noninferiority_verdict(
+        pd.DataFrame([row]), [0, 1, 2, 3, 4], margin=0.01
+    )
+    assert status == "not_evaluated"
+    assert "bounds are reversed" in evidence
+
+
+def test_h5c_rejects_fewer_than_two_patient_clusters():
+    row = crossed_row()
+    row["n_groups"] = 1
+    status, evidence = h5c_noninferiority_verdict(
+        pd.DataFrame([row]), [0, 1, 2, 3, 4], margin=0.01
+    )
+    assert status == "not_evaluated"
+    assert "at least two independent patient clusters" in evidence
