@@ -41,14 +41,30 @@ def _load_predictions(path: Path) -> dict[str, np.ndarray]:
             raise ValueError(f"Prediction archive field {key} is not aligned.")
     if data["probabilities"].shape != (n, 4):
         raise ValueError("Supplemental prediction probabilities must have shape [N, 4].")
-    if not np.isfinite(data["probabilities"]).all():
+    probabilities = np.asarray(data["probabilities"], dtype=np.float64)
+    if not np.isfinite(probabilities).all():
         raise ValueError("Supplemental prediction probabilities contain non finite values.")
+    if np.any(probabilities < 0.0) or np.any(probabilities > 1.0):
+        raise ValueError("Supplemental prediction probabilities must lie in [0, 1].")
+    if not np.allclose(probabilities.sum(axis=1), 1.0, rtol=1e-5, atol=1e-6):
+        raise ValueError("Supplemental prediction probabilities must sum to one.")
+    if data["records"].dtype.kind not in "iu" or data["samples"].dtype.kind not in "iu":
+        raise ValueError("Supplemental record and sample identities must be integer arrays.")
+    subject_groups = data["subject_groups"].astype(str)
+    if np.any(np.char.strip(subject_groups) == "") or np.any(
+        np.char.lower(np.char.strip(subject_groups)) == "nan"
+    ):
+        raise ValueError("Supplemental subject group identities must not be blank.")
     if np.unique(np.column_stack((data["records"], data["samples"])), axis=0).shape[0] != n:
         raise ValueError("Supplemental prediction archive contains duplicate beat identities.")
+    if data["y_true"].dtype.kind not in "iu" or data["y_pred"].dtype.kind not in "iu":
+        raise ValueError("Supplemental labels and predictions must be integer arrays.")
     if not np.isin(data["y_true"], (0, 1, 2, 3)).all() or not np.isin(
         data["y_pred"], (0, 1, 2, 3)
     ).all():
         raise ValueError("Supplemental predictions contain labels outside N/S/V/F.")
+    if not np.array_equal(probabilities.argmax(axis=1), data["y_pred"]):
+        raise ValueError("Saved predictions do not match the stored probability argmax.")
     return data
 
 
