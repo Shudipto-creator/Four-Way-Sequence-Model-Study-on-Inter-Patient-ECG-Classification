@@ -42,6 +42,10 @@ class MITBIHWindowDataset(Dataset):
             )
         if split_frame.empty:
             raise ValueError(f"No indexed beats for split {split!r}")
+        if split_frame[["record", "sample"]].duplicated().any():
+            raise ValueError(
+                f"Split index {split_path} contains duplicate record and sample identities."
+            )
         unknown = set(split_frame["label"]) - set(LABEL_TO_ID)
         if unknown:
             raise ValueError(f"Unknown AAMI labels: {sorted(unknown)}")

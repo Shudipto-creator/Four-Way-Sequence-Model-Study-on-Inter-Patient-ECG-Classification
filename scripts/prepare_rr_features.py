@@ -30,6 +30,7 @@ def main() -> None:
         history_beats=args.history_beats,
         include_classes=tuple(data_cfg["primary_classes"]),
         config_sha256=sha256_file(args.config),
+        require_subject_disjoint=(protocol == "strict_subject"),
     )
     print({
         "protocol": metadata["protocol"],

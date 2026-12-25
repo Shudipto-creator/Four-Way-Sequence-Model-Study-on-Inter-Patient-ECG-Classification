@@ -262,3 +262,65 @@ def test_rr_split_preparation_rejects_stale_split_index_rows(tmp_path):
     )
     with pytest.raises(ValueError, match="not an exact identity preserving subset"):
         prepare_rr_feature_splits(base, sampling_rate_hz=100)
+
+
+
+def test_rr_preparation_rejects_patient_overlap_only_for_strict_subject_protocol(tmp_path):
+    import pandas as pd
+    from ecgstudy.data.rr_splits import prepare_rr_feature_splits
+
+    rows = []
+    for split, record in (("train", 100), ("validation", 101), ("test", 102)):
+        for label, sample in zip(("N", "Q", "S"), (100, 200, 500)):
+            rows.append({
+                "record": record,
+                "sample": sample,
+                "label": label,
+                "split": split,
+                "subject_group": "same_patient",
+            })
+    full = pd.DataFrame(rows)
+    base = tmp_path / "mitbih_index_strict_subject.csv"
+    full.to_csv(base, index=False)
+    for split in ("train", "validation", "test"):
+        full.loc[full["split"] == split].to_csv(
+            tmp_path / f"mitbih_index_strict_subject_{split}.csv", index=False
+        )
+
+    with pytest.raises(ValueError, match="Strict subject split leakage"):
+        prepare_rr_feature_splits(base, sampling_rate_hz=100)
+
+    allowed = prepare_rr_feature_splits(
+        base, sampling_rate_hz=100, require_subject_disjoint=False
+    )
+    assert allowed.metadata["require_subject_disjoint"] is False
+
+
+def test_rr_preparation_rejects_duplicate_split_target_identities(tmp_path):
+    import pandas as pd
+    from ecgstudy.data.rr_splits import prepare_rr_feature_splits
+
+    rows = []
+    for split, record in (("train", 100), ("validation", 101), ("test", 102)):
+        for label, sample in zip(("N", "Q", "S"), (100, 200, 500)):
+            rows.append({
+                "record": record,
+                "sample": sample,
+                "label": label,
+                "split": split,
+                "subject_group": f"patient_{record}",
+            })
+    full = pd.DataFrame(rows)
+    base = tmp_path / "mitbih_index_strict_subject.csv"
+    full.to_csv(base, index=False)
+    for split in ("train", "validation", "test"):
+        full.loc[full["split"] == split].to_csv(
+            tmp_path / f"mitbih_index_strict_subject_{split}.csv", index=False
+        )
+    path = tmp_path / "mitbih_index_strict_subject_train.csv"
+    duplicate = pd.read_csv(path)
+    duplicate = pd.concat([duplicate, duplicate.iloc[[0]]], ignore_index=True)
+    duplicate.to_csv(path, index=False)
+
+    with pytest.raises(ValueError, match="duplicate record and sample identities"):
+        prepare_rr_feature_splits(base, sampling_rate_hz=100)

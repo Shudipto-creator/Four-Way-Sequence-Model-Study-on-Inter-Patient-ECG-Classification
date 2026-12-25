@@ -31,6 +31,7 @@ def prepare_rr_feature_splits(
     include_classes: tuple[str, ...] | list[str] = ("N", "S", "V", "F"),
     history_beats: int = 5,
     split_names: tuple[str, ...] = ("train", "validation", "test"),
+    require_subject_disjoint: bool = True,
 ) -> RRFeatureSplitBundle:
     """Build aligned split features from all record annotations.
 
@@ -45,6 +46,17 @@ def prepare_rr_feature_splits(
     missing = required - set(full_index.columns)
     if missing:
         raise ValueError(f"Combined annotation index is missing fields: {sorted(missing)}")
+    if full_index[["record", "sample", "label", "split", "subject_group"]].isna().any().any():
+        raise ValueError("Combined annotation index contains missing identity or split values.")
+    if (
+        full_index["subject_group"].astype(str).str.strip().eq("").any()
+        or full_index["subject_group"].astype(str).str.lower().eq("nan").any()
+    ):
+        raise ValueError("Combined annotation index contains empty subject identities.")
+    record_subject_counts = full_index.groupby("record")["subject_group"].nunique()
+    if (record_subject_counts > 1).any():
+        bad_records = record_subject_counts[record_subject_counts > 1].index.tolist()
+        raise ValueError(f"Records map to multiple subject groups: {bad_records[:10]}")
     classes = tuple(include_classes)
     if not classes or len(classes) != len(set(classes)):
         raise ValueError("include_classes must contain unique class names.")
@@ -58,6 +70,7 @@ def prepare_rr_feature_splits(
     target_counts: dict[str, int] = {}
     target_identity_sha256: dict[str, str] = {}
     target_identities: dict[str, np.ndarray] = {}
+    subject_groups_by_split: dict[str, set[str]] = {}
     identity_columns = ["record", "sample", "label", "subject_group"]
 
     for split in names:
@@ -71,6 +84,13 @@ def prepare_rr_feature_splits(
             raise ValueError(f"{split_path} is missing required annotation fields.")
         if split_frame.empty or set(split_frame["split"].astype(str)) != {split}:
             raise ValueError(f"{split_path} must contain only non-empty {split!r} rows.")
+        if split_frame[["record", "sample", "label", "split", "subject_group"]].isna().any().any():
+            raise ValueError(f"{split_path} contains missing identity or split values.")
+        if split_frame[["record", "sample"]].duplicated().any():
+            raise ValueError(f"{split_path} contains duplicate record and sample identities.")
+        subject_groups_by_split[split] = set(
+            split_frame["subject_group"].astype(str).str.strip().tolist()
+        )
         expected_frame = (
             full_index.loc[
                 full_index["split"].astype(str) == split, identity_columns
@@ -106,6 +126,21 @@ def prepare_rr_feature_splits(
         target_identities[split] = identity_values
         target_identity_sha256[split] = sha256(identity_values.tobytes()).hexdigest()
 
+    if require_subject_disjoint:
+        split_names_present = sorted(subject_groups_by_split)
+        for first_index, first_split in enumerate(split_names_present):
+            for second_split in split_names_present[first_index + 1 :]:
+                overlap = (
+                    subject_groups_by_split[first_split]
+                    & subject_groups_by_split[second_split]
+                )
+                if overlap:
+                    raise ValueError(
+                        "Strict subject split leakage detected in RR preparation: "
+                        f"{first_split} and {second_split} share subjects "
+                        f"{sorted(overlap)[:10]}."
+                    )
+
     scaler = RRFeatureStandardizer().fit(raw_features["train"])
     transformed = {
         split: scaler.transform(values)
@@ -132,6 +167,11 @@ def prepare_rr_feature_splits(
             "following_rr": "future reference annotation; oracle, offline and annotation assisted",
         },
         "scaler_fit_split": "train",
+        "require_subject_disjoint": bool(require_subject_disjoint),
+        "subject_group_counts": {
+            split: int(len(groups))
+            for split, groups in subject_groups_by_split.items()
+        },
         "target_counts": target_counts,
         "target_identity_sha256": target_identity_sha256,
         "q_annotation_count_in_combined_index": int(
@@ -161,6 +201,7 @@ def prepare_rr_feature_artifacts(
     history_beats: int = 5,
     include_classes: tuple[str, ...] | list[str] = AAMI_MACRO_CLASSES,
     config_sha256: str | None = None,
+    require_subject_disjoint: bool = True,
 ) -> dict:
     """Save identity keyed target features and their training fitted scaler."""
     index_path = Path(index_path)
@@ -170,6 +211,7 @@ def prepare_rr_feature_artifacts(
         sampling_rate_hz=sampling_rate_hz,
         include_classes=include_classes,
         history_beats=history_beats,
+        require_subject_disjoint=require_subject_disjoint,
     )
     output_dir.mkdir(parents=True, exist_ok=True)
     split_artifacts = {}
