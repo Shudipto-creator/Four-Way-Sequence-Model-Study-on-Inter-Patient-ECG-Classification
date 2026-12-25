@@ -255,10 +255,10 @@ def main():
     # H5(a) and H5(b): paired probe ablations.
     if probe.empty:
         for hypothesis, title in (
-            ("H5a", "Full hybrid is not significantly worse than Transformer on the probe"),
+            ("H5a", "Exploratory paired difference, full hybrid versus Transformer on the synthetic probe"),
             ("H5b", "Local only hybrid does not beat Mamba on long-distance recall"),
         ):
-            rows.append(verdict("not_evaluated", "No paired subject clustered probe comparisons.",
+            rows.append(verdict("not_evaluated", "No paired subject clustered probe comparisons are available. H5a has no equivalence or non inferiority verdict.",
                                 hypothesis, title))
     else:
         full = probe.loc[

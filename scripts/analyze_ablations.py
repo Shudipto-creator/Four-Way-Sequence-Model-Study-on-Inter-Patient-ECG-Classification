@@ -82,6 +82,21 @@ def main():
                 full, ablation,
                 f"{protocol}, {window}s, seed {seed}, full versus {variant}",
             )
+            full_parameters = pd.to_numeric(
+                pd.Series([full_row.get("params")]), errors="coerce"
+            ).iloc[0]
+            ablation_parameters = pd.to_numeric(
+                pd.Series([ablation_row.get("params")]), errors="coerce"
+            ).iloc[0]
+            if (
+                not np.isfinite(full_parameters) or full_parameters <= 0
+                or not np.isfinite(ablation_parameters) or ablation_parameters <= 0
+            ):
+                raise ValueError(
+                    f"Missing or invalid parameter counts for full versus {variant}: "
+                    f"{full_row['run_id']} and {ablation_row['run_id']}"
+                )
+
             bootstrap = cluster_bootstrap_paired_macro_f1(
                 full["y_true"],
                 full["y_pred"],
@@ -98,6 +113,19 @@ def main():
                 "seed": seed,
                 "reference_variant": "full",
                 "comparison_variant": variant,
+                "full_trainable_parameters": int(full_parameters),
+                "ablation_trainable_parameters": int(ablation_parameters),
+                "ablation_to_full_parameter_ratio": float(
+                    ablation_parameters / full_parameters
+                ),
+                "parameter_reduction_fraction": float(
+                    1.0 - ablation_parameters / full_parameters
+                ),
+                "capacity_note": (
+                    "Performance contrast includes the capacity change caused by "
+                    "removing the ablated components; it is not a parameter matched "
+                    "causal component effect."
+                ),
                 **bootstrap,
                 "timestamp": utc_timestamp(),
                 "git_commit": get_git_commit(),
@@ -115,7 +143,9 @@ def main():
     )
     print(
         f"Saved {len(frame)} paired patient-clustered full versus ablation comparisons. "
-        "Intervals are per seed and unadjusted for multiplicity."
+        "Intervals are per seed and unadjusted for multiplicity. "
+        "The table reports actual trainable parameter counts and capacity changes."
+
     )
 
 

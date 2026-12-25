@@ -30,6 +30,12 @@ The expanded bibliography and critical notes are in `docs/literature_notes.md`. 
 6. **Rare-class and cross-dataset failure are central, not secondary.** The 2026 patient-grouped Frontiers study reports weak S and F precision and low external INCART macro F1. Report class precision, recall, calibration and patient support, not only overall accuracy.
 7. **Beat-wise and patient-wise results cannot be mixed.** The HAT-ECG report explicitly distinguishes these settings. Never put beat-wise performance next to patient-wise performance as if they were comparable.
 
+## Benchmark positioning
+
+Position this work as an open-source evaluation benchmark, not as a novel Mamba-attention architecture. LSTM, Transformer, selective state-space encoders, local attention, pooled global attention, and gated fusion are established model components. The defensible value is the reproducible comparison protocol and the quality of the controls: strict patient separation, exact beat alignment, shared data and training rules, context-length experiments, compute measurements, and explicit uncertainty reporting.
+
+The hybrid remains an experimental candidate. Any claim that its combination is better, more efficient, or more suitable for ECG requires completed comparisons against strong convolutional and rhythm controls, component ablations with honest parameter accounting, and external validation. The current study does not establish such a claim.
+
 ## Current repository strengths
 
 - A strict subject split explicitly moves record 202 into development with record 201.

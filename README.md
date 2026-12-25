@@ -1,6 +1,8 @@
-# Four-Way Sequence Model Study on Inter-Patient ECG Classification
+# ECG Sequence Modeling Benchmark
 
-A reproducible research study comparing **BiLSTM, Transformer, Mamba, and a gated Mamba-attention hybrid** for ECG arrhythmia classification. It evaluates ECG context length, computational scaling, long-range recall, and a specific gated hybrid design under matched data and evaluation protocols.
+An open source benchmark for reproducibly comparing **BiLSTM, Transformer, Mamba, and hybrid sequence encoders** on inter-patient ECG beat classification. The benchmark studies how model family, waveform context, compute cost, and long-range recall interact under shared data splits, preprocessing, training controls, and patient-aware evaluation.
+
+This repository is a benchmark and evaluation framework, not a claim of a novel sequence architecture. The gated Mamba and attention configuration is one candidate model in the comparison. Its building blocks have substantial prior overlap with published state space, local attention, global attention, and gated fusion methods.
 
 > **Research integrity status (25 December 2026):** The research audit is in the draft branch `research/validity-audit`, not merged to `main`. The revised four-class task, prediction alignment checks, patient and seed inference, and 2026 literature audit are implemented in the branch. CI is still being checked on the revised branch. The previous G1 through G4 approvals and five-logit MIT-BIH artifacts are invalid for this revised protocol and must be regenerated. No final training has been launched. There are no new empirical scores. Do not treat the branch as publication-ready until its full CI, data gate, and remaining study design blockers pass.
 
@@ -11,7 +13,7 @@ A reproducible research study comparing **BiLSTM, Transformer, Mamba, and a gate
 3. How does exact recall change with key to query distance on a synthetic, non-clinical probe?
 4. Does the gated combination of bidirectional Mamba, local attention, and global summary attention offer a useful ECG trade-off?
 
-The proposed hybrid is a specific ECG experiment. The project does not claim that combining state-space models and attention is a new general model family.
+The benchmark does not claim novelty for combining state space models and attention. The hybrid is an evaluated configuration whose value must be demonstrated against the other architectures and controlled ablations.
 
 ## Important protocol correction: subject leakage in the conventional split
 
@@ -37,6 +39,12 @@ Never mix rows from these protocols in one result table. The strict protocol is 
 - Paired model comparisons verify exact target beat identity by record and sample position, then resample patient groups rather than individual beats. A crossed patient and training-seed bootstrap is reported as a sensitivity analysis.
 - Each run stores its protocol, seed, config fingerprint, parameter count, device, and code revision.
 - Unrun experiments are reported as **not run**. No placeholder score is presented as evidence.
+
+## Interpreting architecture ablations
+
+A component ablation removes the corresponding module from model construction. Parameter counts therefore describe the modules that exist and participate in the selected architecture, not dormant branches kept in memory. The analysis reports the full model parameter count, the ablation parameter count, and the relative reduction beside each performance contrast.
+
+These are component removal experiments, so parameter capacity changes with the ablation. Their contrasts must not be described as parameter matched causal effects. A capacity matched control is a separate experiment and must be designed and reported separately.
 
 ## Repository map
 

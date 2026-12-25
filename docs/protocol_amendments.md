@@ -84,3 +84,14 @@ No performance value, confidence interval, fitted slope, or figure derived from 
 **H5(c).** The original 0.01 macro-F1 tolerance is retained as a pre-registered analytical margin. It is not a clinical threshold. The implementation now requires all hybrid-minus-Mamba lower confidence bounds to be strictly greater than -0.01 to support non-inferiority; any interval entirely below -0.01 rejects it; all other outcomes are inconclusive.
 
 **Effect.** These rules affect interpretation only. They do not alter model training, data, checkpoints, predictions, or registered model comparisons. The original docs/hypotheses.md file is preserved unchanged.
+
+
+## Amendment A10, 2026-12-25: remove inactive modules from hybrid ablations
+
+**Issue.** The original variant constructor instantiated Mamba, local attention, summary attention, the attention projection, and the gate projection for every ablation. Several variants bypassed one or more of those modules in the forward pass. Their dormant trainable parameters were included by the model parameter counter despite not affecting predictions or receiving gradients. Single-branch ablations also retained input columns in the combined attention projection that were multiplied by zero.
+
+**Decision.** Construct only the modules used by each variant. The local-only and summary-only variants use a projection sized for their single active attention branch. The no-gate variant has no gate projection. The Mamba-only variant has no attention modules or attention projection. The attention-only variant has no Mamba module or gate projection. Parameter counts in the run ledger now represent the trainable parameters actually registered in the selected model.
+
+**Reporting.** Ablation analysis reports the full hybrid parameter count, the ablation parameter count, the ratio, and the fraction removed. Because component removal also changes model capacity, these contrasts estimate the combined effect of the component removal and the capacity reduction. They are not parameter-matched causal estimates of an individual component's effect. Do not describe them as parameter matched. Any capacity-matched control must be registered as a separate experiment with a documented width or allocation rule.
+
+**Effect.** This changes the instantiated parameter counts for the ablations and removes an accidental Mamba kernel dependency from the attention-only model. It does not change the four primary model families. Existing artifacts produced by the old ablation implementation must not be combined with the revised ablation results. The code revision changes, so source-revision-bound approvals and tuning evidence must be regenerated before training. No training is launched by this amendment.
