@@ -61,3 +61,42 @@ def test_dataset_rejects_duplicate_or_unknown_class_policy(tmp_path):
             index, signals, "train", 0.1, 360,
             include_classes=("N", "Z"),
         )
+
+
+
+def test_dataset_can_attach_split_aligned_rr_features(tmp_path):
+    import numpy as np
+    import pandas as pd
+    import pytest
+    from ecgstudy.data.datasets import MITBIHWindowDataset
+
+    index_path = tmp_path / "mitbih_index_strict_subject.csv"
+    split_path = tmp_path / "mitbih_index_strict_subject_train.csv"
+    frame = pd.DataFrame({
+        "record": [100, 100],
+        "sample": [100, 200],
+        "label": ["N", "S"],
+        "split": ["train", "train"],
+        "subject_group": ["subject_100", "subject_100"],
+    })
+    frame.to_csv(index_path, index=False)
+    frame.to_csv(split_path, index=False)
+    signal_dir = tmp_path / "signals"
+    signal_dir.mkdir()
+    np.save(signal_dir / "100.npy", np.zeros(500, dtype=np.float32))
+
+    rr = np.arange(18, dtype=np.float32).reshape(2, 9)
+    dataset = MITBIHWindowDataset(
+        index_path, signal_dir, "train", 0.4, 360,
+        include_classes=("N", "S", "V", "F"), rr_features=rr,
+    )
+    _, _, first_meta = dataset[0]
+    _, _, second_meta = dataset[1]
+    np.testing.assert_array_equal(first_meta["rr_features"].numpy(), rr[0])
+    np.testing.assert_array_equal(second_meta["rr_features"].numpy(), rr[1])
+
+    with pytest.raises(ValueError, match="one row per filtered dataset example"):
+        MITBIHWindowDataset(
+            index_path, signal_dir, "train", 0.4, 360,
+            include_classes=("N", "S", "V", "F"), rr_features=rr[:1],
+        )

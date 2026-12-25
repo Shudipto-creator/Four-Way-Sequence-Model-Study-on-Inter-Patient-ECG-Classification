@@ -71,10 +71,15 @@ def predict_classifier(
                 samples.extend(_metadata_array(metadata["sample"]).tolist())
 
         center = metadata.get("center_sample") if isinstance(metadata, dict) else None
+        rr_features = metadata.get("rr_features") if isinstance(metadata, dict) else None
         x = x.to(device, non_blocking=True)
         if center is not None:
             center = center.to(device, non_blocking=True)
-        logits = model(x, center_sample=center)
+        if rr_features is not None:
+            rr_features = rr_features.to(device, non_blocking=True)
+            logits = model(x, center_sample=center, rr_features=rr_features)
+        else:
+            logits = model(x, center_sample=center)
         prob = torch.softmax(logits.float(), dim=-1)
         targets.append(y.cpu().numpy())
         predictions.append(prob.argmax(dim=-1).cpu().numpy())

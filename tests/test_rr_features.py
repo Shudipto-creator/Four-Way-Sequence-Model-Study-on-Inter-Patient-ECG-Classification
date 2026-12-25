@@ -134,3 +134,51 @@ def test_rr_feature_standardizer_rejects_invalid_masks():
     invalid[0, 6] = 0.5
     with pytest.raises(ValueError, match="only zero or one"):
         scaler.fit(invalid)
+
+
+
+def test_rr_split_preparation_fits_scaler_on_training_split_only(tmp_path):
+    import pandas as pd
+
+    from ecgstudy.data.rr_splits import prepare_rr_feature_splits
+
+    rows = []
+    for split, record, labels, samples in (
+        ("train", 100, ["N", "Q", "S", "V", "F"], [100, 200, 500, 900, 1300]),
+        ("validation", 101, ["N", "Q", "S", "V", "F"], [100, 400, 1000, 1800, 2600]),
+        ("test", 102, ["N", "Q", "S", "V", "F"], [100, 600, 1600, 3000, 5000]),
+    ):
+        for label, sample in zip(labels, samples):
+            rows.append({
+                "record": record, "sample": sample, "label": label,
+                "split": split, "subject_group": f"subject_{record}",
+            })
+    full = pd.DataFrame(rows)
+    base = tmp_path / "mitbih_index_strict_subject.csv"
+    full.to_csv(base, index=False)
+    for split in ("train", "validation", "test"):
+        full.loc[full["split"] == split].to_csv(
+            tmp_path / f"mitbih_index_strict_subject_{split}.csv", index=False
+        )
+
+    prepared = prepare_rr_feature_splits(base, sampling_rate_hz=100)
+    assert prepared.metadata["scaler_fit_split"] == "train"
+    assert prepared.metadata["q_annotations_used_as_timing_landmarks"] is True
+    assert prepared.metadata["annotation_symbols_or_labels_used_as_features"] is False
+    assert prepared.metadata["deployment_status"] == "oracle, offline, annotation assisted"
+    assert prepared.features["train"].shape == (4, 9)
+    assert prepared.features["validation"].shape == (4, 9)
+    assert prepared.features["test"].shape == (4, 9)
+    assert prepared.metadata["scaler"]["fit_rows"] == 4
+
+    altered = full.copy()
+    altered.loc[altered["split"] == "validation", "sample"] *= 4
+    altered.loc[altered["split"] == "test", "sample"] *= 5
+    altered.to_csv(base, index=False)
+    for split in ("train", "validation", "test"):
+        altered.loc[altered["split"] == split].to_csv(
+            tmp_path / f"mitbih_index_strict_subject_{split}.csv", index=False
+        )
+    changed = prepare_rr_feature_splits(base, sampling_rate_hz=100)
+    assert changed.metadata["scaler"]["center"] == prepared.metadata["scaler"]["center"]
+    assert changed.metadata["scaler"]["scale"] == prepared.metadata["scaler"]["scale"]

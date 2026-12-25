@@ -109,3 +109,27 @@ def test_mitbih_evaluation_rejects_partial_test_sampler():
         evaluate_classifier(
             IdentityClassifier(), loader, device="cpu", require_beat_identity=True
         )
+
+
+
+class RRIdentityClassifier(nn.Module):
+    def forward(self, x, center_sample=None, rr_features=None):
+        assert rr_features is not None
+        assert rr_features.shape[1] == 9
+        return x
+
+
+class RRFeatureLogitDataset(FourClassLogitDataset):
+    def __getitem__(self, index):
+        logits, target, metadata = super().__getitem__(index)
+        metadata["rr_features"] = torch.ones(9, dtype=torch.float32) * index
+        return logits, target, metadata
+
+
+def test_evaluation_passes_optional_rr_features_to_model():
+    loader = DataLoader(RRFeatureLogitDataset(), batch_size=2, shuffle=False)
+    metrics, predictions = evaluate_classifier(
+        RRIdentityClassifier(), loader, device="cpu", require_beat_identity=True
+    )
+    assert metrics["macro_f1_4"] == 1.0
+    np.testing.assert_array_equal(predictions["y_true"], np.arange(4))

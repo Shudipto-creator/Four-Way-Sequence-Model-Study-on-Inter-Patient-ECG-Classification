@@ -17,6 +17,7 @@ class MITBIHWindowDataset(Dataset):
         self, index_csv: str | Path, signal_dir: str | Path, split: str,
         window_seconds: float, sampling_rate: int = 360,
         include_classes: tuple[str, ...] | list[str] | None = None,
+        rr_features: np.ndarray | None = None,
     ):
         index_path = Path(index_csv)
         split_path = index_path.with_name(
@@ -60,6 +61,17 @@ class MITBIHWindowDataset(Dataset):
             raise ValueError(
                 f"No beats remain in split {split!r} after filtering to {requested}"
             )
+        self.rr_features = None
+        if rr_features is not None:
+            values = np.asarray(rr_features, dtype=np.float32)
+            if values.ndim != 2 or values.shape[0] != len(self.frame):
+                raise ValueError(
+                    "RR features must have one row per filtered dataset example; "
+                    f"received {values.shape} for {len(self.frame)} examples."
+                )
+            if values.shape[1] != 9 or not np.isfinite(values).all():
+                raise ValueError("RR features must contain nine finite values per example.")
+            self.rr_features = np.array(values, dtype=np.float32, copy=True)
         self.signal_dir = Path(signal_dir)
         self.length_samples = int(round(window_seconds * sampling_rate))
         self.window_seconds = float(window_seconds)
@@ -91,6 +103,8 @@ class MITBIHWindowDataset(Dataset):
             "subject_group": str(row.subject_group),
             "label": str(row.label),
         }
+        if self.rr_features is not None:
+            metadata["rr_features"] = torch.from_numpy(self.rr_features[int(index)].copy())
         return x, y, metadata
 
     @property

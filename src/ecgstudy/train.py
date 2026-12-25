@@ -35,7 +35,14 @@ def _unpack_batch(batch):
     x, y = batch[0], batch[1]
     metadata = batch[2] if len(batch) > 2 else None
     center = metadata.get("center_sample") if isinstance(metadata, dict) else None
-    return x, y, center
+    rr_features = metadata.get("rr_features") if isinstance(metadata, dict) else None
+    return x, y, center, rr_features
+
+
+def _forward_model(model, x, center, rr_features):
+    if rr_features is None:
+        return model(x, center_sample=center)
+    return model(x, center_sample=center, rr_features=rr_features)
 
 class Trainer:
     def __init__(
@@ -108,13 +115,15 @@ class Trainer:
         loss_numerator, loss_denominator = 0.0, 0.0
         targets, predictions = [], []
         for batch in loader:
-            x, y, center = _unpack_batch(batch)
+            x, y, center, rr_features = _unpack_batch(batch)
             x = x.to(self.device, non_blocking=True)
             y = y.to(self.device, non_blocking=True)
             if center is not None:
                 center = center.to(self.device, non_blocking=True)
+            if rr_features is not None:
+                rr_features = rr_features.to(self.device, non_blocking=True)
             with self._autocast():
-                logits = self.model(x, center_sample=center)
+                logits = _forward_model(self.model, x, center, rr_features)
                 loss_sum = self.criterion(logits.float(), y)
             loss_numerator += float(loss_sum.item())
             denominator = (
@@ -179,13 +188,15 @@ class Trainer:
                     else torch.tensor(float(group_targets.numel()), device=self.device)
                 )
                 for batch in group:
-                    x, y, center = _unpack_batch(batch)
+                    x, y, center, rr_features = _unpack_batch(batch)
                     x = x.to(self.device, non_blocking=True)
                     y = y.to(self.device, non_blocking=True)
                     if center is not None:
                         center = center.to(self.device, non_blocking=True)
+                    if rr_features is not None:
+                        rr_features = rr_features.to(self.device, non_blocking=True)
                     with self._autocast():
-                        logits = self.model(x, center_sample=center)
+                        logits = _forward_model(self.model, x, center, rr_features)
                         loss_sum = self.criterion(logits.float(), y)
                         scaled_loss = loss_sum / normalizer
                     self.scaler.scale(scaled_loss).backward()
