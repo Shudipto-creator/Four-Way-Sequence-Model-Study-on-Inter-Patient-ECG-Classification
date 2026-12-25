@@ -86,6 +86,76 @@ def _load_primary(context, model, window, seed):
     return predictions, params, sha256_file(predictions_path), run_id
 
 
+
+def validate_primary_matrix(context: dict) -> dict:
+    """Require complete Tier A primary evidence before supplemental comparisons."""
+    expected_seeds = (0, 1, 2, 3, 4)
+    seeds = tuple(int(value) for value in context.get("seeds", ()))
+    if seeds != expected_seeds:
+        raise RuntimeError(
+            "Supplemental comparisons require the complete five seed primary matrix "
+            f"{expected_seeds}; current seeds are {seeds}."
+        )
+
+    expected_windows = (0.8, 3.0, 6.0, 12.0)
+    supplemental_windows = tuple(
+        float(value) for value in context.get("windows_seconds", ())
+    )
+    primary_windows = tuple(
+        float(value)
+        for value in context["base_config"]["data"]["mitbih"]["window_seconds"]
+    )
+    if supplemental_windows != expected_windows or primary_windows != expected_windows:
+        raise RuntimeError(
+            "Supplemental comparisons require the complete Tier A primary window matrix "
+            f"{expected_windows}; primary={primary_windows}, supplemental={supplemental_windows}."
+        )
+
+    reference = None
+    run_ids = []
+    checked_parameters = {}
+    for window in expected_windows:
+        for model in PRIMARY_MODELS:
+            parameter_counts = []
+            for run_seed in expected_seeds:
+                predictions, parameters, _digest, run_id = _load_primary(
+                    context, model, window, run_seed
+                )
+                if reference is None:
+                    reference = predictions
+                else:
+                    verify_prediction_alignment(
+                        reference,
+                        predictions,
+                        context=f"primary matrix {model}, {window:g}s, seed {run_seed}",
+                    )
+                parameter_counts.append(int(parameters))
+                run_ids.append(run_id)
+            if len(set(parameter_counts)) != 1:
+                raise RuntimeError(
+                    f"Primary {model} parameter count varies across seeds at "
+                    f"{window:g}s: {parameter_counts}."
+                )
+            checked_parameters[f"{model}:{window:g}s"] = parameter_counts[0]
+
+    expected_run_count = len(PRIMARY_MODELS) * len(expected_windows) * len(expected_seeds)
+    if len(run_ids) != expected_run_count or len(set(run_ids)) != expected_run_count:
+        raise RuntimeError(
+            "Primary Tier A preflight did not validate the exact expected set of "
+            f"{expected_run_count} unique runs."
+        )
+    return {
+        "status": "complete",
+        "tier": "A",
+        "primary_models": list(PRIMARY_MODELS),
+        "windows_seconds": list(expected_windows),
+        "seed_ids": list(expected_seeds),
+        "validated_run_count": len(run_ids),
+        "expected_run_count": expected_run_count,
+        "parameter_counts_by_model_window": checked_parameters,
+        "beat_identity_alignment": "all 80 primary prediction archives matched exactly",
+    }
+
 def _load_supplemental(context, model, window, seed, gate_hashes):
     run_id = _supplemental_run_id(model, window, seed, context["protocol"])
     run_dir = supplemental_root(context["base_config"]) / "runs" / run_id
@@ -156,6 +226,7 @@ def analyze_supplemental(base_config_path, supplemental_config_path, n_resamples
     context = load_supplemental_context(
         base_config_path, supplemental_config_path, require_g1=True, require_rr=True
     )
+    primary_matrix_validation = validate_primary_matrix(context)
     seeds = tuple(context["seeds"])
     if len(seeds) != 5:
         raise RuntimeError("A16 requires all five registered training seeds.")
@@ -305,6 +376,7 @@ def analyze_supplemental(base_config_path, supplemental_config_path, n_resamples
         },
         "windows_seconds": list(context["windows_seconds"]),
         "seed_ids": list(seeds),
+        "primary_matrix_validation": primary_matrix_validation,
         "n_resamples": n_resamples,
         "confidence": confidence,
         "comparison_count": len(frame),
@@ -330,10 +402,18 @@ def main():
     parser.add_argument("--resamples", type=int, default=None)
     parser.add_argument("--confidence", type=float, default=0.95)
     parser.add_argument("--seed", type=int, default=20261225)
+    parser.add_argument(
+        "--validate-primary-only",
+        action="store_true",
+        help="Validate the complete primary Tier A prediction matrix and exit.",
+    )
     args = parser.parse_args()
     context = load_supplemental_context(
         args.config, args.supplemental_config, require_g1=True, require_rr=True
     )
+    if args.validate_primary_only:
+        print(json.dumps(validate_primary_matrix(context), indent=2))
+        return
     root = supplemental_root(context["base_config"])
     root.mkdir(parents=True, exist_ok=True)
     frame, summary = analyze_supplemental(

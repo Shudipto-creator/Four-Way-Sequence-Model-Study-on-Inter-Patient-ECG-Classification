@@ -13,6 +13,7 @@ _SPEC.loader.exec_module(_MODULE)
 _compare_seeded_runs = _MODULE._compare_seeded_runs
 _primary_run_id = _MODULE._primary_run_id
 _supplemental_run_id = _MODULE._supplemental_run_id
+validate_primary_matrix = _MODULE.validate_primary_matrix
 
 
 def make_prediction_bundle(y_true, records, samples, groups, y_pred=None):
@@ -148,3 +149,89 @@ def test_supplemental_run_identifiers_keep_rr_only_context_independent():
     assert _supplemental_run_id(
         "rr_only", 3.0, 2, "strict_subject"
     ) == "supplemental_rr_only_context_independent_seed2_strict_subject"
+
+
+def test_primary_matrix_preflight_requires_all_five_registered_seeds():
+    context = {
+        "seeds": (0, 1, 2),
+        "windows_seconds": (0.8, 3.0, 6.0, 12.0),
+        "base_config": {
+            "data": {"mitbih": {"window_seconds": [0.8, 3.0, 6.0, 12.0]}}
+        },
+    }
+    with pytest.raises(RuntimeError, match="complete five seed primary matrix"):
+        validate_primary_matrix(context)
+
+
+def test_primary_matrix_preflight_requires_all_four_registered_windows():
+    context = {
+        "seeds": (0, 1, 2, 3, 4),
+        "windows_seconds": (0.8, 3.0, 12.0),
+        "base_config": {
+            "data": {"mitbih": {"window_seconds": [0.8, 3.0, 12.0]}}
+        },
+    }
+    with pytest.raises(RuntimeError, match="complete Tier A primary window matrix"):
+        validate_primary_matrix(context)
+
+
+def test_primary_matrix_preflight_validates_all_80_runs_and_alignment(monkeypatch):
+    base = make_prediction_bundle(
+        y_true=[0, 1, 2, 3],
+        records=[100, 101, 103, 105],
+        samples=[100, 200, 300, 400],
+        groups=["p100", "p101", "p103", "p105"],
+    )
+    calls = []
+
+    def fake_load_primary(context, model, window, run_seed):
+        calls.append((model, float(window), int(run_seed)))
+        bundle = {key: value.copy() for key, value in base.items()}
+        run_id = f"mitbih_{model}_{window:g}s_seed{run_seed}_strict_subject_full"
+        return bundle, 1000, "prediction-sha", run_id
+
+    monkeypatch.setattr(_MODULE, "_load_primary", fake_load_primary)
+    context = {
+        "seeds": (0, 1, 2, 3, 4),
+        "windows_seconds": (0.8, 3.0, 6.0, 12.0),
+        "protocol": "strict_subject",
+        "base_config": {
+            "data": {"mitbih": {"window_seconds": [0.8, 3.0, 6.0, 12.0]}}
+        },
+    }
+    report = validate_primary_matrix(context)
+    assert len(calls) == 80
+    assert report["validated_run_count"] == 80
+    assert report["expected_run_count"] == 80
+    assert report["tier"] == "A"
+
+
+def test_primary_matrix_preflight_rejects_misaligned_prediction_archives(monkeypatch):
+    base = make_prediction_bundle(
+        y_true=[0, 1, 2, 3],
+        records=[100, 101, 103, 105],
+        samples=[100, 200, 300, 400],
+        groups=["p100", "p101", "p103", "p105"],
+    )
+    calls = 0
+
+    def fake_load_primary(context, model, window, run_seed):
+        nonlocal calls
+        calls += 1
+        bundle = {key: value.copy() for key, value in base.items()}
+        if calls == 2:
+            bundle["samples"][0] += 1
+        run_id = f"mitbih_{model}_{window:g}s_seed{run_seed}_strict_subject_full"
+        return bundle, 1000, "prediction-sha", run_id
+
+    monkeypatch.setattr(_MODULE, "_load_primary", fake_load_primary)
+    context = {
+        "seeds": (0, 1, 2, 3, 4),
+        "windows_seconds": (0.8, 3.0, 6.0, 12.0),
+        "protocol": "strict_subject",
+        "base_config": {
+            "data": {"mitbih": {"window_seconds": [0.8, 3.0, 6.0, 12.0]}}
+        },
+    }
+    with pytest.raises(ValueError, match="not aligned"):
+        validate_primary_matrix(context)
