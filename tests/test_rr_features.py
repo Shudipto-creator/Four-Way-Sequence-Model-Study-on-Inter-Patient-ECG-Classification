@@ -170,6 +170,9 @@ def test_rr_split_preparation_fits_scaler_on_training_split_only(tmp_path):
     assert prepared.features["validation"].shape == (4, 9)
     assert prepared.features["test"].shape == (4, 9)
     assert prepared.metadata["scaler"]["fit_rows"] == 4
+    assert prepared.metadata["q_annotation_count_in_combined_index"] == 3
+    assert set(prepared.identities) == {"train", "validation", "test"}
+    assert prepared.identities["train"].shape == (4, 2)
 
     altered = full.copy()
     altered.loc[altered["split"] == "validation", "sample"] *= 4
@@ -184,33 +187,34 @@ def test_rr_split_preparation_fits_scaler_on_training_split_only(tmp_path):
     assert changed.metadata["scaler"]["scale"] == prepared.metadata["scaler"]["scale"]
 
 
-from scripts.prepare_rr_features import prepare_rr_feature_artifacts
+from ecgstudy.data.rr_splits import prepare_rr_feature_artifacts
 
 
-def test_prepare_rr_feature_artifacts_fits_scaler_on_train_only(tmp_path):
+def test_prepare_rr_feature_artifacts_fit_only_primary_training_classes(tmp_path):
+    import pandas as pd
+
+    from ecgstudy.data.rr_splits import prepare_rr_feature_artifacts
+
     processed = tmp_path / "processed"
     processed.mkdir()
-    base = processed / "mitbih_index_strict_subject.csv"
-    pd.DataFrame({
-        "record": [100],
-        "sample": [100],
-        "label": ["N"],
-        "split": ["train"],
-        "subject_group": ["patient_100"],
-    }).to_csv(base, index=False)
-
-    for split, records, samples in (
-        ("train", [100, 100, 100], [100, 200, 500]),
-        ("validation", [200, 200], [100, 600]),
-        ("test", [300, 300], [200, 900]),
+    rows = []
+    for split, record, labels, samples in (
+        ("train", 100, ["N", "Q", "S", "V", "F"], [100, 200, 500, 900, 1300]),
+        ("validation", 200, ["N", "Q", "S"], [100, 600, 1500]),
+        ("test", 300, ["N", "Q", "V"], [100, 700, 1900]),
     ):
-        pd.DataFrame({
-            "record": records,
-            "sample": samples,
-            "label": ["N"] * len(records),
-            "split": [split] * len(records),
-            "subject_group": [f"patient_{records[0]}"] * len(records),
-        }).to_csv(base.with_name(f"{base.stem}_{split}{base.suffix}"), index=False)
+        for label, sample in zip(labels, samples):
+            rows.append({
+                "record": record, "sample": sample, "label": label,
+                "split": split, "subject_group": f"patient_{record}",
+            })
+    full = pd.DataFrame(rows)
+    base = processed / "mitbih_index_strict_subject.csv"
+    full.to_csv(base, index=False)
+    for split in ("train", "validation", "test"):
+        full.loc[full["split"] == split].to_csv(
+            base.with_name(f"{base.stem}_{split}{base.suffix}"), index=False
+        )
 
     output = processed / "rr_features"
     metadata = prepare_rr_feature_artifacts(
@@ -222,9 +226,12 @@ def test_prepare_rr_feature_artifacts_fits_scaler_on_train_only(tmp_path):
         config_sha256="config_sha",
     )
     assert metadata["feature_semantics"]["normalization_fit_split"] == "train"
-    assert metadata["standardizer"]["fit_rows"] == 3
+    assert metadata["scaler"]["fit_rows"] == 4
+    assert metadata["target_classes"] == ["N", "S", "V", "F"]
+    assert metadata["split_artifacts"]["train"]["rows"] == 4
     assert metadata["split_artifacts"]["validation"]["rows"] == 2
     assert metadata["split_artifacts"]["test"]["rows"] == 2
+    assert metadata["q_annotation_count_in_combined_index"] == 1
     assert metadata["git_commit"]
     assert metadata["split_artifacts"]["train"]["sha256"]
 

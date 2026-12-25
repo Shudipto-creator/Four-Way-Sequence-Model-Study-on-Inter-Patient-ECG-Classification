@@ -19,6 +19,7 @@ class MITBIHWindowDataset(Dataset):
         window_seconds: float, sampling_rate: int = 360,
         include_classes: tuple[str, ...] | list[str] | None = None,
         rr_features: np.ndarray | None = None,
+        rr_feature_csv: str | Path | None = None,
     ):
         index_path = Path(index_csv)
         split_path = index_path.with_name(
@@ -59,6 +60,12 @@ class MITBIHWindowDataset(Dataset):
         }
         selected_mask = split_frame["label"].isin(requested).to_numpy(dtype=bool)
         self.frame = split_frame.loc[selected_mask].reset_index(drop=True)
+        if self.frame.empty:
+            raise ValueError(
+                f"No beats remain in split {split!r} after filtering to {requested}"
+            )
+        if rr_features is not None and rr_feature_csv is not None:
+            raise ValueError("Provide RR features as an array or a CSV table, not both.")
         self.rr_feature_path = Path(rr_feature_csv) if rr_feature_csv is not None else None
         self.rr_feature_dim = 0
         self._rr_features: np.ndarray | None = None
@@ -72,57 +79,53 @@ class MITBIHWindowDataset(Dataset):
             required_rr = {"record", "sample", *RR_FEATURE_NAMES}
             missing_rr = required_rr - set(rr_frame.columns)
             if missing_rr:
-                raise ValueError(
-                    f"RR feature table is missing columns: {sorted(missing_rr)}"
-                )
+                raise ValueError(f"RR feature table is missing columns: {sorted(missing_rr)}")
             if rr_frame[["record", "sample"]].duplicated().any():
                 raise ValueError("RR feature table contains duplicate record and sample keys.")
-            source_keys = set(
+            target_keys = set(
                 map(
                     tuple,
-                    split_frame[["record", "sample"]].astype(np.int64).to_numpy().tolist(),
+                    self.frame[["record", "sample"]].astype(np.int64).to_numpy().tolist(),
                 )
             )
-            rr_keys = set(
+            feature_keys = set(
                 map(
                     tuple,
                     rr_frame[["record", "sample"]].astype(np.int64).to_numpy().tolist(),
                 )
             )
-            if source_keys != rr_keys:
-                missing_keys = sorted(source_keys - rr_keys)[:5]
-                extra_keys = sorted(rr_keys - source_keys)[:5]
+            if target_keys != feature_keys:
+                missing_keys = sorted(target_keys - feature_keys)[:5]
+                extra_keys = sorted(feature_keys - target_keys)[:5]
                 raise ValueError(
-                    "RR feature table identity coverage differs from the split index. "
+                    "RR feature identity coverage differs from the filtered target index. "
                     f"Missing keys: {missing_keys}; extra keys: {extra_keys}."
                 )
             rr_indexed = rr_frame.set_index(["record", "sample"])
             target_index = pd.MultiIndex.from_frame(
-                split_frame[["record", "sample"]].astype(np.int64)
+                self.frame[["record", "sample"]].astype(np.int64)
             )
             aligned = rr_indexed.reindex(target_index)
-            all_features = aligned.loc[:, list(RR_FEATURE_NAMES)].to_numpy(dtype=np.float32)
-            if not np.isfinite(all_features).all():
+            values = aligned.loc[:, list(RR_FEATURE_NAMES)].to_numpy(dtype=np.float32)
+            if not np.isfinite(values).all():
                 raise ValueError("RR feature table contains non-finite aligned features.")
-            if not np.isin(all_features[:, -3:], (0.0, 1.0)).all():
+            if not np.isin(values[:, -3:], (0.0, 1.0)).all():
                 raise ValueError("RR feature missingness masks must contain only zero or one.")
-            self._rr_features = np.ascontiguousarray(all_features[selected_mask])
-            self.rr_feature_dim = len(RR_FEATURE_NAMES)
-        if self.frame.empty:
-            raise ValueError(
-                f"No beats remain in split {split!r} after filtering to {requested}"
-            )
-        self.rr_features = None
-        if rr_features is not None:
+            self._rr_features = np.ascontiguousarray(values)
+        elif rr_features is not None:
             values = np.asarray(rr_features, dtype=np.float32)
-            if values.ndim != 2 or values.shape[0] != len(self.frame):
+            if values.ndim != 2 or values.shape != (len(self.frame), len(RR_FEATURE_NAMES)):
                 raise ValueError(
-                    "RR features must have one row per filtered dataset example; "
+                    "RR features must have one nine value row per filtered dataset example; "
                     f"received {values.shape} for {len(self.frame)} examples."
                 )
-            if values.shape[1] != 9 or not np.isfinite(values).all():
-                raise ValueError("RR features must contain nine finite values per example.")
-            self.rr_features = np.array(values, dtype=np.float32, copy=True)
+            if not np.isfinite(values).all():
+                raise ValueError("RR features must be finite.")
+            if not np.isin(values[:, -3:], (0.0, 1.0)).all():
+                raise ValueError("RR feature missingness masks must contain only zero or one.")
+            self._rr_features = np.ascontiguousarray(values)
+        if self._rr_features is not None:
+            self.rr_feature_dim = len(RR_FEATURE_NAMES)
         self.signal_dir = Path(signal_dir)
         self.length_samples = int(round(window_seconds * sampling_rate))
         self.window_seconds = float(window_seconds)
@@ -154,8 +157,8 @@ class MITBIHWindowDataset(Dataset):
             "subject_group": str(row.subject_group),
             "label": str(row.label),
         }
-        if self.rr_features is not None:
-            metadata["rr_features"] = torch.from_numpy(self.rr_features[int(index)].copy())
+        if self._rr_features is not None:
+            metadata["rr_features"] = torch.from_numpy(self._rr_features[int(index)].copy())
         return x, y, metadata
 
     @property

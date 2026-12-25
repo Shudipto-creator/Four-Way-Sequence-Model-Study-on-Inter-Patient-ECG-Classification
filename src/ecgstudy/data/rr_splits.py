@@ -4,9 +4,13 @@ from __future__ import annotations
 from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
+from hashlib import sha256
 
 import numpy as np
 import pandas as pd
+
+from ecgstudy.data.labels import AAMI_MACRO_CLASSES
+from ecgstudy.utils import get_git_commit, sha256_file, utc_timestamp, write_json_atomic
 
 from ecgstudy.data.rr_features import (
     RR_FEATURE_NAMES,
@@ -18,6 +22,7 @@ from ecgstudy.data.rr_features import (
 @dataclass(frozen=True)
 class RRFeatureSplitBundle:
     features: dict[str, np.ndarray]
+    identities: dict[str, np.ndarray]
     metadata: dict
 
 
@@ -53,6 +58,7 @@ def prepare_rr_feature_splits(
     raw_features: dict[str, np.ndarray] = {}
     target_counts: dict[str, int] = {}
     target_identity_sha256: dict[str, str] = {}
+    target_identities: dict[str, np.ndarray] = {}
     identity_columns = ["record", "sample", "label", "subject_group"]
 
     for split in names:
@@ -95,10 +101,11 @@ def prepare_rr_feature_splits(
             history_beats=history_beats,
         )
         target_counts[split] = int(len(target_frame))
-        identity_bytes = target_frame[["record", "sample"]].to_numpy(
+        identity_values = target_frame[["record", "sample"]].to_numpy(
             dtype=np.int64, copy=True
-        ).tobytes()
-        target_identity_sha256[split] = sha256(identity_bytes).hexdigest()
+        )
+        target_identities[split] = identity_values
+        target_identity_sha256[split] = sha256(identity_values.tobytes()).hexdigest()
 
     scaler = RRFeatureStandardizer().fit(raw_features["train"])
     transformed = {
@@ -124,4 +131,71 @@ def prepare_rr_feature_splits(
         ),
         "scaler": scaler.to_dict(),
     }
-    return RRFeatureSplitBundle(features=transformed, metadata=metadata)
+    return RRFeatureSplitBundle(
+        features=transformed,
+        identities=target_identities,
+        metadata=metadata,
+    )
+
+
+def _atomic_csv(frame: pd.DataFrame, path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(path.suffix + ".tmp")
+    frame.to_csv(temporary, index=False)
+    temporary.replace(path)
+
+
+def prepare_rr_feature_artifacts(
+    index_path: str | Path,
+    output_dir: str | Path,
+    sampling_rate_hz: float = 360.0,
+    protocol: str = "strict_subject",
+    history_beats: int = 5,
+    include_classes: tuple[str, ...] | list[str] = AAMI_MACRO_CLASSES,
+    config_sha256: str | None = None,
+) -> dict:
+    """Save identity keyed target features and their training fitted scaler."""
+    index_path = Path(index_path)
+    output_dir = Path(output_dir)
+    bundle = prepare_rr_feature_splits(
+        index_csv=index_path,
+        sampling_rate_hz=sampling_rate_hz,
+        include_classes=include_classes,
+        history_beats=history_beats,
+    )
+    output_dir.mkdir(parents=True, exist_ok=True)
+    split_artifacts = {}
+    for split in ("train", "validation", "test"):
+        identities = bundle.identities[split]
+        values = bundle.features[split]
+        table = pd.DataFrame(identities, columns=["record", "sample"])
+        for column_index, feature_name in enumerate(RR_FEATURE_NAMES):
+            table[feature_name] = values[:, column_index]
+        target_path = output_dir / f"rr_features_{protocol}_{split}.csv"
+        _atomic_csv(table, target_path)
+        split_index_path = index_path.with_name(
+            f"{index_path.stem}_{split}{index_path.suffix}"
+        )
+        split_artifacts[split] = {
+            "file": target_path.name,
+            "rows": int(len(table)),
+            "sha256": sha256_file(target_path),
+            "split_index_file": split_index_path.name,
+            "split_index_sha256": sha256_file(split_index_path),
+        }
+
+    metadata = {
+        **bundle.metadata,
+        "schema_version": 2,
+        "protocol": str(protocol),
+        "config_sha256": config_sha256,
+        "combined_index_sha256": sha256_file(index_path),
+        "git_commit": get_git_commit(),
+        "created_at_utc": utc_timestamp(),
+        "split_artifacts": split_artifacts,
+    }
+    metadata_path = output_dir / f"rr_feature_metadata_{protocol}.json"
+    write_json_atomic(metadata_path, metadata)
+    metadata["metadata_file"] = str(metadata_path)
+    metadata["metadata_sha256"] = sha256_file(metadata_path)
+    return metadata

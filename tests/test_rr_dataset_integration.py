@@ -34,10 +34,13 @@ def write_split(tmp_path: Path, labels=None):
 
 def make_rr_table(frame, path):
     positions = frame[["record", "sample"]].copy()
-    raw = derive_rr_features(positions, positions, sampling_rate_hz=360)
+    targets = frame.loc[
+        frame["label"].isin(("N", "S", "V")), ["record", "sample"]
+    ].reset_index(drop=True)
+    raw = derive_rr_features(positions, targets, sampling_rate_hz=360)
     scaler = RRFeatureStandardizer().fit(raw)
     transformed = scaler.transform(raw)
-    table = positions.copy()
+    table = targets.copy()
     for i, name in enumerate(RR_FEATURE_NAMES):
         table[name] = transformed[:, i]
     table.to_csv(path, index=False)
