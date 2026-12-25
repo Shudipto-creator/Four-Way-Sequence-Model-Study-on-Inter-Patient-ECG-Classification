@@ -153,3 +153,13 @@ def test_selected_capacity_report_detects_inconsistent_hybrid_blocks(small_confi
     )
     with pytest.raises(RuntimeError, match="disagree about active component"):
         model_capacity_report(model, variant="mixed")
+
+
+
+def test_capacity_report_keeps_architecture_variant_separate_from_experiment_tag(small_config):
+    model = build_model("hybrid", small_config, variant="full")
+    report = model_capacity_report(model, variant="full")
+    report["experiment_tag"] = "radius32"
+
+    assert report["variant"] == "full"
+    assert report["experiment_tag"] == "radius32"

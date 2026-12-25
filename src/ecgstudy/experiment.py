@@ -324,10 +324,8 @@ def run_mitbih_condition(
         variant=variant,
         num_classes=len(primary_classes),
     )
-    selected_model_capacity = model_capacity_report(
-        model, variant=experiment_tag or variant
-    )
-    parameter_report["selected_model_capacity"] = selected_model_capacity
+    selected_model_capacity = model_capacity_report(model, variant=variant)
+    selected_model_capacity["experiment_tag"] = experiment_tag
     if (
         (
             model_name.lower().replace("-", "_") in {"mamba", "bimamba"}
