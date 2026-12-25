@@ -44,7 +44,11 @@ def main() -> None:
     seed = int(context["seeds"][0])
     inventory = supplemental_capacity_inventory(context)
     reference_lr = float(context["learning_rate_grid"][1])
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    if not torch.cuda.is_available():
+        raise RuntimeError(
+            "Supplemental G4 requires CUDA timing and GPU memory measurements on the target training GPU."
+        )
+    device = torch.device("cuda")
     contexts_by_model = {
         model_name: supplemental_context_keys(context, model_name)
         for model_name in context["models"]
