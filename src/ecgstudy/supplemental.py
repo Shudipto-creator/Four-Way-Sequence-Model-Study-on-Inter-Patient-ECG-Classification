@@ -431,6 +431,15 @@ def validate_supplemental_learning_rate_payload(
     }
     if payload.get("contexts_by_model") != expected_contexts:
         raise RuntimeError("Supplemental learning rate artifact has stale context metadata.")
+    expected_loader_windows = {
+        name: float(context["supplemental_config"]["learning_rate_selection_window_seconds"])
+        for name in context["models"]
+    }
+    observed_loader_windows = payload.get("selection_loader_window_seconds")
+    if observed_loader_windows != expected_loader_windows:
+        raise RuntimeError(
+            "Supplemental learning rate artifact has stale loader reference windows."
+        )
     if payload.get("validation_only") is not True or payload.get("test_records_touched") is not False:
         raise RuntimeError("Supplemental learning rate selection must use validation only and never touch test data.")
     models = payload.get("models")

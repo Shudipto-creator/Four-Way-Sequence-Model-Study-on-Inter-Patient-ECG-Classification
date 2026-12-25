@@ -65,3 +65,39 @@ def test_supplemental_compute_budget_rejects_missing_context_cell():
         calculate_supplemental_upper_bounds(
             report, max_epochs=100, seed_count=5, lr_count=3
         )
+
+
+def test_compute_budget_requires_all_45_unique_fitted_conditions():
+    contexts = {
+        "multiscale_cnn": ["0.8", "3", "6", "12"],
+        "multiscale_cnn_rr": ["0.8", "3", "6", "12"],
+        "rr_only": ["context_independent"],
+    }
+    assert sum(len(values) for values in contexts.values()) == 9
+
+    cells = {
+        model: {
+            key: {
+                "status": "completed",
+                "epoch_time_s": 10.0,
+                "peak_allocated_mb": 500.0,
+            }
+            for key in keys
+        }
+        for model, keys in contexts.items()
+    }
+    report = {
+        "models": list(contexts),
+        "contexts_by_model": contexts,
+        "learning_rate_selection_key_by_model": {
+            "multiscale_cnn": "3",
+            "multiscale_cnn_rr": "3",
+            "rr_only": "context_independent",
+        },
+        "window_measurements": cells,
+    }
+    result = calculate_supplemental_upper_bounds(
+        report, max_epochs=10, seed_count=5, lr_count=3
+    )
+    assert result["unique_fitted_condition_count"] == 9
+    assert result["main_matrix_seconds_upper_bound"] == 9 * 10 * 10 * 5

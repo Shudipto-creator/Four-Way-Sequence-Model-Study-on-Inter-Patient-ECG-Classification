@@ -97,6 +97,11 @@ def _valid_lr_payload():
             "multiscale_cnn_rr": ["0.8", "3", "6", "12"],
             "rr_only": ["context_independent"],
         },
+        "selection_loader_window_seconds": {
+            "multiscale_cnn": 3.0,
+            "multiscale_cnn_rr": 3.0,
+            "rr_only": 3.0,
+        },
         "models": {
             name: {
                 "learning_rate": 0.0005,
@@ -210,3 +215,27 @@ def test_supplemental_context_rejects_claiming_waveform_models_are_context_indep
     with pytest.raises(ValueError, match="Unknown supplemental model") as error:
         supplemental_context_keys(context, "unknown")
     assert "unknown" in str(error.value)
+
+
+def test_supplemental_learning_rate_payload_rejects_wrong_rr_loader_reference():
+    from ecgstudy.supplemental import validate_supplemental_learning_rate_payload
+
+    context = _supplemental_context_for_lr_tests()
+    payload = _valid_lr_payload()
+    payload["selection_loader_window_seconds"] = {
+        "multiscale_cnn": 3.0,
+        "multiscale_cnn_rr": 3.0,
+        "rr_only": 6.0,
+    }
+    with pytest.raises(RuntimeError, match="loader reference windows"):
+        validate_supplemental_learning_rate_payload(context, payload)
+
+
+def test_supplemental_learning_rate_payload_rejects_stale_context_map():
+    from ecgstudy.supplemental import validate_supplemental_learning_rate_payload
+
+    context = _supplemental_context_for_lr_tests()
+    payload = _valid_lr_payload()
+    payload["contexts_by_model"]["rr_only"] = ["3", "6"]
+    with pytest.raises(RuntimeError, match="stale context metadata"):
+        validate_supplemental_learning_rate_payload(context, payload)
