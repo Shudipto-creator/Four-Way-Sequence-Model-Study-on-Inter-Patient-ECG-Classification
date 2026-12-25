@@ -196,7 +196,11 @@ def test_primary_matrix_preflight_validates_all_80_runs_and_alignment(monkeypatc
         "windows_seconds": (0.8, 3.0, 6.0, 12.0),
         "protocol": "strict_subject",
         "base_config": {
-            "data": {"mitbih": {"window_seconds": [0.8, 3.0, 6.0, 12.0]}}
+            "model": {
+                "parameter_match_tolerance": 0.10,
+                "parameter_match_hard_limit": 0.20,
+            },
+            "data": {"mitbih": {"window_seconds": [0.8, 3.0, 6.0, 12.0]}},
         },
     }
     report = validate_primary_matrix(context)
