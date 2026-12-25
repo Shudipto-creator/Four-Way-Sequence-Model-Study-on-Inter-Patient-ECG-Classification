@@ -202,20 +202,19 @@ def test_supplemental_runner_constructs_test_split_only_after_checkpoint_fit():
         if not isinstance(node, ast.Call):
             continue
         if not (
-            isinstance(node.func, ast.Attribute)
-            and node.func.attr == "build_supplemental_datasets"
+            isinstance(node.func, ast.Name)
+            and node.func.id == "build_supplemental_dataset"
         ):
             continue
-        for keyword in node.keywords:
-            if keyword.arg == "split_names" and isinstance(keyword.value, ast.Tuple):
-                values = [
-                    item.value for item in keyword.value.elts
-                    if isinstance(item, ast.Constant)
-                ]
-                if values == ["test"]:
-                    test_dataset_lines.append(node.lineno)
+        if (
+            len(node.args) >= 3
+            and isinstance(node.args[2], ast.Constant)
+            and node.args[2].value == "test"
+        ):
+            test_dataset_lines.append(node.lineno)
     assert len(test_dataset_lines) == 1
     assert test_dataset_lines[0] > fit_line
+
 
 
 def test_supplemental_ledger_is_separate_from_primary_run_ledger():
@@ -223,7 +222,8 @@ def test_supplemental_ledger_is_separate_from_primary_run_ledger():
         Path(__file__).resolve().parents[1] / "scripts" / "run_supplemental.py"
     )
     source = script_path.read_text(encoding="utf-8")
-    assert 'results_root / "supplemental" / "runs.csv"' in source
+    assert 'ledger_path = root / "runs.csv"' in source
+    assert 'supplemental_root(base)' in source
     assert "RUN_COLUMNS" not in source
 
 

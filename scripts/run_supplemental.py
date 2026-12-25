@@ -133,7 +133,12 @@ def main() -> None:
     training = base["training"]
     results_root = Path(base["paths"]["results"])
     root = supplemental_root(base)
-    run_id = _run_id(args.model, label, args.seed, protocol)
+    run_label = (
+        "context_independent"
+        if args.model in context["context_independent_models"]
+        else f"{args.window:g}s"
+    )
+    run_id = _run_id(args.model, run_label, args.seed, protocol)
     final_dir = root / "runs" / run_id
     ledger_path = root / "runs.csv"
     expected = {
@@ -317,6 +322,14 @@ def main() -> None:
         if final_dir.exists():
             raise FileExistsError(f"Run directory appeared during training: {final_dir}")
         os.replace(stage_dir, final_dir)
+        checkpoint_root = root / "checkpoints"
+        checkpoint_root.mkdir(parents=True, exist_ok=True)
+        profile_checkpoint = checkpoint_root / (
+            f"supplemental_{args.model}_{run_label}_seed{args.seed}_{protocol}.pt"
+        )
+        checkpoint_tmp = profile_checkpoint.with_suffix(".pt.tmp")
+        shutil.copy2(final_dir / "checkpoint.pt", checkpoint_tmp)
+        checkpoint_tmp.replace(profile_checkpoint)
         _ensure_ledger_row(ledger_path, row)
         print(json.dumps({
             "run_id": run_id,
