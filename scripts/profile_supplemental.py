@@ -17,7 +17,6 @@ from ecgstudy.supplemental import (
     load_supplemental_context,
     read_supplemental_gate,
     read_supplemental_g4_approval,
-    read_supplemental_g4_approval,
     supplemental_context_keys,
     supplemental_reference_window,
     supplemental_root,
@@ -117,10 +116,7 @@ def main() -> None:
     )
     read_supplemental_gate(context, "G2_capacity", expected_status="PASS")
     read_supplemental_gate(context, "G3_overfit", expected_status="PASS")
-    read_supplemental_gate(
-        context, "G4_approval",
-        expected_status="approved_after_measured_budget_review",
-    )
+    read_supplemental_g4_approval(context)
 
     base = context["base_config"]
     evaluation = base["evaluation"]

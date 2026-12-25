@@ -163,3 +163,23 @@ No performance value, confidence interval, fitted slope, or figure derived from 
 **Compute and reporting.** G4 timing, final run counts, checkpoint counts, inference profiling, and summary tables must contain one RR-only context independent condition per seed. Comparisons at each waveform context must disclose that the same RR-only seed predictions are reused. These repeated pairwise contrasts are dependent and remain exploratory. They do not create four independent estimates of an RR-only context effect.
 
 **Effect.** The supplemental run matrix contains 2 x 4 x 5 waveform model runs plus 1 x 5 RR-only runs, for 45 fitted runs rather than 60. The original four primary model matrix, H1, H2, H5(a), and H5(c) are unchanged. All supplemental G2, G3, G4, learning rate, run, profile, and analysis artifacts must be regenerated on the amended source revision. No training is launched by this amendment.
+
+
+## Amendment A17, 2026-12-25: independent supplemental gate sequence and provenance
+
+**Issue.** The new CNN, waveform plus RR, and RR only controls are additional diagnostic experiments. They must not enter the primary four model parameter match or be launched without their own capacity, overfit, runtime, and learning rate checks.
+
+**Decision.** The supplemental matrix uses a separate configuration and gate sequence. G2 inventories the actual capacity and input mode of each model. G3 checks a deterministic class balanced single batch for memorization. G4 measures a training and validation epoch for each unique fitted model and context and requires a separate human budget approval that references the exact G4 measurement file. G5 selects one learning rate per supplemental model using the fixed validation set only. Final runs require the exact current G1, G2, G3, G4 approval, and G5 file hashes.
+
+**Effect.** The final training runner uses a separate supplemental ledger and results directory. A stale source revision, data split, RR artifact, timing report, or learning rate selection invalidates the associated approval and run. No supplemental training is launched by this amendment.
+
+
+## Amendment A18, 2026-12-25: freeze the context independent RR only run matrix
+
+**Issue.** The RR only classifier does not receive waveform samples. Treating it as a separate fitted model at every waveform context would duplicate identical inputs, overstate the number of independent fitted conditions, and create artificial context results.
+
+**Decision.** RR only is trained once per seed using the registered three second reference loader. Its five seed specific test prediction archives are reused for paired descriptive comparisons at each waveform context. The two waveform models remain fitted at all four contexts and five seeds. The complete supplemental matrix therefore contains nine unique model and context conditions, 45 final runs, and no additional RR only context fits.
+
+**Interpretation.** RR only is an annotation assisted oracle control that includes future RR information. It is offline and non causal, and must not be represented as a deployable real time classifier. All supplemental pairwise comparisons are exploratory and report the parameter count of both models.
+
+**Effect.** The run identifiers, ledger, checkpoint paths, profiling table, and analysis script use the context independent label for RR only. No empirical training is launched by this amendment.

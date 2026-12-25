@@ -55,3 +55,14 @@ Newest entries are appended. Decisions that change the registered protocol are a
 - Decision: resample unique physical patients once and apply the same patient multiplicity to both KEY and filler appearances. Each sequence receives the product of its two patient multiplicities.
 - Reason: the same person can appear in different roles across sequences. Independent role resampling would break the dependence induced by that shared physical patient.
 - Effect: paired and seed averaged probe intervals use shared node weights. The bootstrap is symmetric to swapping KEY and filler roles.
+
+
+## 2026-12-25, supplemental model controls and independent approval
+- Decision: add a multi scale waveform CNN, a waveform plus annotation assisted RR model, and an RR only diagnostic control as a separate experiment track.
+- Decision: keep the supplemental models outside the four primary family parameter match and primary hypothesis registry.
+- Decision: use a separate G2 capacity inventory, G3 balanced single batch overfit check, G4 measured GPU runtime and memory report with explicit human approval, and G5 validation only learning rate selection.
+- Decision: require every final run to record hashes for G1, G2, G3, G4 approval, G5 learning rate selection, base and supplemental configs, RR feature metadata, source revision, checkpoint, history, and prediction artifacts.
+- Decision: train RR only once per seed using the three second loader reference and reuse the same prediction archive at every waveform context. The unique fitted condition count is nine and the final run count is 45.
+- Interpretation: RR features include future annotation timing and are offline, annotation assisted, non causal oracle controls. Supplemental paired comparisons are exploratory and report parameter counts.
+- Status: implementation and tests are in progress. No supplemental training has been launched.
+- Who decided: agent, as a dated amendment before the final supplemental training runs.

@@ -164,21 +164,31 @@ See docs/references.bib and docs/literature_notes.md. References with unverified
 
 ## Supplemental control workflow
 
-Run these steps only after downloading and preprocessing MIT BIH, reviewing the strict subject index, and recording the current G1 data approval. RR feature preparation refuses to run without that approval.
+Run this separate gate sequence after the strict subject split has been reviewed and G1 has been approved. RR feature preparation requires the current G1 approval. Every later gate is bound to the current source revision, both configuration files, the data split, and RR artifacts. If any of those change, regenerate the affected gates.
+
+First prepare and test the annotation assisted RR features, then measure and approve the supplemental model conditions:
 
 ```bash
 python scripts/prepare_rr_features.py --config configs/base.yaml
 python scripts/check_supplemental_capacity.py --config configs/base.yaml --supplemental-config configs/supplemental.yaml
 python scripts/single_batch_overfit_supplemental.py --config configs/base.yaml --supplemental-config configs/supplemental.yaml
 python scripts/measure_supplemental_baseline.py --config configs/base.yaml --supplemental-config configs/supplemental.yaml
-python scripts/approve_supplemental_compute.py --config configs/base.yaml --supplemental-config configs/supplemental.yaml --reason "Reviewed the measured context specific runtime and peak GPU memory for all nine unique supplemental conditions."
+python scripts/approve_supplemental_compute.py --config configs/base.yaml --supplemental-config configs/supplemental.yaml --reason "Reviewed the measured GPU time and peak memory for all nine unique supplemental conditions."
 python scripts/select_supplemental_learning_rates.py --config configs/base.yaml --supplemental-config configs/supplemental.yaml
-python scripts/run_supplemental.py --config configs/base.yaml --supplemental-config configs/supplemental.yaml
-python scripts/profile_supplemental.py --config configs/base.yaml --supplemental-config configs/supplemental.yaml
-python scripts/analyze_supplemental.py --config configs/base.yaml --supplemental-config configs/supplemental.yaml
+python scripts/check_supplemental_gates.py --config configs/base.yaml --supplemental-config configs/supplemental.yaml
 ```
 
-The supplemental runner requires the complete matrix and writes to its own result area. The two waveform models use four contexts and five seeds. RR only has no waveform input, so it is fitted once per seed and its prediction archive is reused in comparisons at every waveform context. The complete matrix has 45 fitted runs, not 60. All RR based results are offline annotation assisted controls, not deployable real time results. Pairwise supplemental comparisons remain exploratory and do not change the primary hypotheses.
+The gates are separate: G2 records actual model capacity, G3 checks balanced single batch overfit, G4 measures one training and validation epoch for every unique model and context and requires a separate budget approval, and G5 selects learning rates from the fixed validation set only. Do not run final supplemental training until every gate passes.
+
+Run the final supplemental matrix with:
+
+```bash
+bash scripts/run_supplemental_matrix.sh configs/base.yaml configs/supplemental.yaml
+```
+
+The matrix contains 40 waveform runs, two models across four contexts and five seeds, plus five RR only runs, one per seed. RR only receives no waveform and is fitted once at the three second reference. Its same predictions are reused in comparisons at all four waveform contexts. This gives 45 unique fitted runs, not 60. The matrix writes to a separate supplemental result area and ledger. The comparisons are exploratory and do not change the primary hypotheses.
+
+RR features include future annotation timing. RR based results are offline, annotation assisted oracle controls, not causal or deployable real time models. The supplemental models are not parameter matched to the four primary models, so every comparison reports model capacity and no causal claim is made about architecture components.
 
 ## Current implementation status
 
