@@ -13,7 +13,8 @@ from ecgstudy.data.labels import AAMI_CLASSES
 from ecgstudy.data.splits import load_validation_records, resolve_mitbih_splits
 from ecgstudy.evaluate import evaluate_classifier, save_predictions
 from ecgstudy.models.factory import (
-    assert_parameter_match, build_model, count_parameters, parameter_match_report,
+    assert_parameter_match, build_model, count_parameters, model_capacity_report,
+    parameter_match_report,
 )
 from ecgstudy.train import Trainer, inverse_frequency_weights
 from ecgstudy.utils import (
@@ -323,6 +324,10 @@ def run_mitbih_condition(
         variant=variant,
         num_classes=len(primary_classes),
     )
+    selected_model_capacity = model_capacity_report(
+        model, variant=experiment_tag or variant
+    )
+    parameter_report["selected_model_capacity"] = selected_model_capacity
     if (
         (
             model_name.lower().replace("-", "_") in {"mamba", "bimamba"}
@@ -403,7 +408,9 @@ def run_mitbih_condition(
         "train_records": list(split.train_records),
         "validation_records": list(split.validation_records), "test_records": list(split.test_records),
         "test_examples": len(test_ds),
-        "parameter_match": parameter_report, "training": trained, "hardware": hardware,
+        "parameter_match": parameter_report,
+        "selected_model_capacity": selected_model_capacity,
+        "training": trained, "hardware": hardware,
         "mamba_impl": effective_mamba_impl,
         "checkpoint": str(checkpoint_path), "history": str(history_path),
     })
@@ -423,7 +430,8 @@ def run_mitbih_condition(
         "sampling_rate_hz": int(data_cfg["sampling_rate"]),
         "length_samples": length_samples, "tokens": int(np.ceil(length_samples / patch)),
         "patch": patch, "seed": seed, "lr": selected_lr,
-        "effective_batch": effective_batch, "params": count_parameters(model),
+        "effective_batch": effective_batch,
+        "params": selected_model_capacity["trainable_parameters"],
         "epochs_run": trained["epochs_run"], "best_epoch": trained["best_epoch"],
         "val_macro_f1": trained["best_val_macro_f1"],
         "val_primary_metric": trained["best_val_macro_f1"],

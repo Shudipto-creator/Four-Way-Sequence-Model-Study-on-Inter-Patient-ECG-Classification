@@ -1,7 +1,7 @@
 import pytest
 import torch
 
-from ecgstudy.models.factory import build_model, count_parameters
+from ecgstudy.models.factory import build_model, count_parameters, model_capacity_report
 
 
 @pytest.fixture
@@ -124,3 +124,32 @@ def test_single_branch_projection_preserves_full_projection_initialization_scale
 
     assert projection.weight.abs().max().item() <= expected_bound
     assert projection.bias.abs().max().item() <= expected_bound
+
+
+
+def test_selected_capacity_report_describes_the_actual_ablation_model(small_config):
+    model = build_model("hybrid", small_config, variant="local_only")
+    report = model_capacity_report(model, variant="local_only")
+
+    assert report["model_name"] == "Hybrid-local_only"
+    assert report["variant"] == "local_only"
+    assert report["trainable_parameters"] == count_parameters(model)
+    assert report["registered_parameters"] == sum(
+        parameter.numel() for parameter in model.parameters()
+    )
+    assert report["active_components"] == {
+        "mamba": True,
+        "local": True,
+        "summary": False,
+        "attention_projection": True,
+        "gate_projection": True,
+    }
+
+
+def test_selected_capacity_report_detects_inconsistent_hybrid_blocks(small_config):
+    model = build_model("hybrid", small_config, variant="full")
+    model.encoder.blocks.append(
+        build_model("hybrid", small_config, variant="attention_only").encoder.blocks[0]
+    )
+    with pytest.raises(RuntimeError, match="disagree about active component"):
+        model_capacity_report(model, variant="mixed")

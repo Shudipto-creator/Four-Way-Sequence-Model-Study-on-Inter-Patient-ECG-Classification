@@ -99,6 +99,43 @@ def count_parameters(model: nn.Module, trainable_only: bool = True) -> int:
         if not trainable_only or parameter.requires_grad
     )
 
+
+def model_capacity_report(model: nn.Module, variant: str | None = None) -> dict[str, Any]:
+    """Describe the exact instantiated model used by one recorded experiment."""
+    parameters = list(model.parameters())
+    trainable = [parameter for parameter in parameters if parameter.requires_grad]
+    encoder = getattr(model, "encoder", None)
+    encoder_variant = getattr(encoder, "variant", None)
+    active_components = None
+
+    blocks = getattr(encoder, "blocks", None)
+    if blocks is not None and len(blocks) > 0 and hasattr(blocks[0], "mamba"):
+        component_names = (
+            "mamba", "local", "summary", "attention_projection", "gate_projection",
+        )
+        active_components = {}
+        for name in component_names:
+            presence = [
+                getattr(block, name, None) is not None
+                for block in blocks
+            ]
+            if len(set(presence)) != 1:
+                raise RuntimeError(
+                    f"Hybrid blocks disagree about active component {name!r}."
+                )
+            active_components[name] = presence[0]
+
+    return {
+        "model_name": str(getattr(model, "model_name", type(model).__name__)),
+        "variant": str(variant if variant is not None else encoder_variant or "full"),
+        "trainable_parameters": int(sum(parameter.numel() for parameter in trainable)),
+        "registered_parameters": int(sum(parameter.numel() for parameter in parameters)),
+        "trainable_parameter_tensors": int(len(trainable)),
+        "registered_parameter_tensors": int(len(parameters)),
+        "active_components": active_components,
+    }
+
+
 def parameter_match_report(models: dict[str, nn.Module]) -> dict[str, Any]:
     counts = {name: count_parameters(model) for name, model in models.items()}
     if not counts:
