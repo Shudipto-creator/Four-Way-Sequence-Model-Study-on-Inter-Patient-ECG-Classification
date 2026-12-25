@@ -7,6 +7,7 @@ import math
 from pathlib import Path
 
 from ecgstudy.supplemental import (
+    calculate_supplemental_upper_bounds,
     SUPPLEMENTAL_MODEL_NAMES,
     SUPPLEMENTAL_TIER_WINDOWS,
     SUPPLEMENTAL_WAVEFORM_MODELS,

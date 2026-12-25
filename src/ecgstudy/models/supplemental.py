@@ -287,9 +287,9 @@ def build_supplemental_model(
         "dropout": float(args.get("dropout", cfg.get("dropout", 0.1))),
         "num_classes": int(num_classes),
         "input_channels": int(input_channels),
-        "branch_channels": int(args.get("branch_channels", 32)),
-        "kernels": tuple(int(v) for v in args.get("kernels", (7, 15, 31))),
-        "residual_layers": int(args.get("residual_layers", 2)),
+        "branch_channels": int(args.get("branch_channels", cfg.get("branch_channels", 32))),
+        "kernels": tuple(int(v) for v in args.get("kernels", cfg.get("kernels", (7, 15, 31)))),
+        "residual_layers": int(args.get("residual_layers", cfg.get("residual_layers", 2))),
     }
     if model_name in {"multiscale_cnn", "cnn"}:
         return MultiScaleCNNClassifier(**common)

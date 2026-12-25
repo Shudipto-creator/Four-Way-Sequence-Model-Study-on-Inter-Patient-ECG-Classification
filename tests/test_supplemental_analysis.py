@@ -1,11 +1,18 @@
+import importlib.util
+from pathlib import Path
+
 import numpy as np
 import pytest
 
-from scripts.analyze_supplemental import (
-    _compare_seeded_runs,
-    _primary_run_id,
-    _supplemental_run_id,
-)
+_SCRIPT_PATH = Path(__file__).resolve().parents[1] / "scripts" / "analyze_supplemental.py"
+_SPEC = importlib.util.spec_from_file_location("analyze_supplemental", _SCRIPT_PATH)
+if _SPEC is None or _SPEC.loader is None:
+    raise ImportError(f"Cannot load supplemental analysis from {_SCRIPT_PATH}")
+_MODULE = importlib.util.module_from_spec(_SPEC)
+_SPEC.loader.exec_module(_MODULE)
+_compare_seeded_runs = _MODULE._compare_seeded_runs
+_primary_run_id = _MODULE._primary_run_id
+_supplemental_run_id = _MODULE._supplemental_run_id
 
 
 def make_prediction_bundle(y_true, records, samples, groups, y_pred=None):
