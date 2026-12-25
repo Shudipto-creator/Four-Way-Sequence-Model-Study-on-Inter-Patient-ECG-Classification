@@ -71,7 +71,7 @@ The original patient-cluster bootstrap averages fixed seeds and therefore condit
 
 ### 6. Multiplicity and decision rules
 
-Do not interpret an interval containing zero as proof of equivalence. H5(a) has been amended to use a 0.05 absolute accuracy non-inferiority margin for the synthetic probe. The family of pairwise model comparisons and context contrasts still needs an explicit multiplicity plan before final results are inspected. Report exploratory contrasts as exploratory.
+Do not interpret an interval containing zero as proof of equivalence or non-inferiority. H5(a) is descriptive only: the proposed 0.05 absolute probe accuracy margin was retired because it had no task specific justification. H5(a) cannot produce an equivalence or non-inferiority verdict. H5(c) is a separate MIT-BIH macro F1 comparison and retains the 0.01 margin stated in the original hypothesis. The family of pairwise model comparisons and context contrasts still needs an explicit multiplicity plan before final results are inspected. Report exploratory contrasts as exploratory.
 
 ### 7. Independent validation
 
@@ -91,7 +91,7 @@ Three-point log-log slopes over finite synthetic lengths are descriptive empiric
 2. Add a parameter and compute matched 1D CNN baseline. Add a carefully labelled rhythm-only control.
 3. Audit all window comparisons for identical target beat IDs and quantify edge padding and context availability.
 4. Replace or supplement the single validation-set learning-rate search with development-only grouped selection.
-5. Finalize the multiplicity and non-inferiority plan before looking at test metrics.
+5. Finalize the multiplicity plan before looking at test metrics. Keep H5(a) descriptive only. Treat H5(c) as a separate, pre-registered 0.01 macro F1 non-inferiority comparison.
 6. Implement and test independent INCART evaluation with a frozen mapping and no external-set tuning.
 7. Add patient-class support, calibration and failure analysis.
 8. Regenerate the Colab notebook from the exact locked source revision and verify its full test suite and run manifest.
