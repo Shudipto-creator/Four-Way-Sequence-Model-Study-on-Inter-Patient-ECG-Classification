@@ -17,7 +17,9 @@ elif [[ "$TIER" == "B" ]]; then
   WINDOWS=(0.8 3 12)
   SEEDS=(0 1 2)
 else
-  WINDOWS=(0.8 6)
+  # Include the three second reference so the RR only control has a
+  # matching waveform baseline in the same approved supplemental tier.
+  WINDOWS=(0.8 3 6)
   SEEDS=(0 1 2)
 fi
 
