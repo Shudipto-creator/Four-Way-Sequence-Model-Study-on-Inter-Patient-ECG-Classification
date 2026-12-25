@@ -1,487 +1,400 @@
-"""Separate preparation, provenance and gating for supplemental ECG baselines."""
+"""Shared provenance, data, and compute gate helpers for supplemental ECG controls."""
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
 from typing import Any
 
 import numpy as np
-import torch
+import pandas as pd
 from torch.utils.data import DataLoader
 
 from ecgstudy.data.datasets import EpochCappedSampler, MITBIHWindowDataset
 from ecgstudy.data.labels import AAMI_MACRO_CLASSES
-from ecgstudy.models.supplemental import (
-    SUPPLEMENTAL_MODEL_NAMES,
-    build_supplemental_model,
+from ecgstudy.data.rr_features import RR_FEATURE_NAMES
+from ecgstudy.experiment import validate_g1_data_approval
+from ecgstudy.train import inverse_frequency_weights
+from ecgstudy.utils import get_git_commit, sha256_file
+
+
+SUPPLEMENTAL_MODEL_NAMES = (
+    "multiscale_cnn",
+    "multiscale_cnn_rr",
+    "rr_only",
 )
-from ecgstudy.train import Trainer, inverse_frequency_weights
-from ecgstudy.utils import (
-    get_git_commit,
-    load_yaml,
-    sha256_file,
-    write_json_atomic,
-)
+SUPPLEMENTAL_WAVEFORM_MODELS = ("multiscale_cnn", "multiscale_cnn_rr")
+SUPPLEMENTAL_WINDOWS = (0.8, 3.0, 6.0, 12.0)
+SUPPLEMENTAL_TIER_WINDOWS = {
+    "A": (0.8, 3.0, 6.0, 12.0),
+    "B": (0.8, 3.0, 12.0),
+    "C": (0.8, 6.0),
+}
+SUPPLEMENTAL_LEDGER_COLUMNS = [
+    "run_id", "timestamp", "git_commit", "config_sha256",
+    "rr_feature_metadata_sha256", "protocol", "dataset", "task",
+    "model", "window_s", "seed", "learning_rate", "params",
+    "epochs_run", "best_epoch", "val_macro_f1", "test_macro_f1_4",
+    "f1_N", "f1_S", "f1_V", "f1_F",
+    "support_N", "support_S", "support_V", "support_F",
+    "train_time_s", "epoch_time_s", "train_throughput_sps",
+    "gpu", "precision_mode", "test_examples", "run_directory",
+]
 
 
-def supplemental_root(base_config: dict) -> Path:
-    return Path(base_config["paths"]["results"]) / "supplemental"
+def _require_positive(value: Any, name: str) -> float:
+    try:
+        result = float(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{name} must be a finite positive number.") from exc
+    if not math.isfinite(result) or result <= 0:
+        raise ValueError(f"{name} must be a finite positive number.")
+    return result
 
 
-def gate_directory(base_config: dict) -> Path:
-    return supplemental_root(base_config) / "gates"
-
-
-def load_supplemental_context(
-    base_config_path: str | Path = "configs/base.yaml",
-    supplemental_config_path: str | Path = "configs/supplemental.yaml",
-    require_g1: bool = True,
-    require_rr: bool = True,
-) -> dict[str, Any]:
-    """Load and validate all fixed inputs for the separate supplemental study."""
-    base_path = Path(base_config_path)
-    supplemental_path = Path(supplemental_config_path)
-    if not base_path.is_file() or not supplemental_path.is_file():
-        raise FileNotFoundError("Both base and supplemental configuration files are required.")
-    base = load_yaml(base_path)
-    supplemental = load_yaml(supplemental_path)
-    protocol = str(base.get("protocol", ""))
-    if protocol != "strict_subject" or supplemental.get("protocol") != protocol:
-        raise ValueError("Supplemental baselines require the strict_subject protocol.")
-    data_cfg = base["data"]["mitbih"]
-    classes = tuple(data_cfg.get("primary_classes", ()))
-    if classes != AAMI_MACRO_CLASSES:
-        raise ValueError("Supplemental models require the primary N, S, V, F class order.")
-    names = tuple(supplemental.get("models", ()))
-    if names != SUPPLEMENTAL_MODEL_NAMES:
-        raise ValueError(
-            f"Supplemental model order must be {SUPPLEMENTAL_MODEL_NAMES}, received {names}."
-        )
-    windows = tuple(float(value) for value in supplemental.get("windows_seconds", ()))
-    if windows != (0.8, 3.0, 6.0, 12.0):
-        raise ValueError("Supplemental windows must be exactly 0.8, 3, 6 and 12 seconds.")
-    context_independent_models = tuple(
-        str(value) for value in supplemental.get("context_independent_models", ())
-    )
-    if context_independent_models != ("rr_only",):
-        raise ValueError(
-            "Only rr_only is context independent because it receives no waveform input."
-        )
-    context_independent_reference_window = float(
-        supplemental.get("context_independent_reference_window_seconds", float("nan"))
-    )
-    if context_independent_reference_window not in windows:
-        raise ValueError(
-            "The context independent RR reference window must be one of the registered windows."
-        )
-    seeds = tuple(int(value) for value in supplemental.get("seeds", ()))
-    if seeds != (0, 1, 2, 3, 4):
-        raise ValueError("Supplemental confirmatory runs require seeds 0, 1, 2, 3 and 4.")
-    learning_rates = tuple(
-        float(value) for value in supplemental.get("learning_rate_grid", ())
-    )
-    if not learning_rates or len(learning_rates) != len(set(learning_rates)):
-        raise ValueError("Supplemental learning rate grid must be non-empty and unique.")
-    if any(not np.isfinite(value) or value <= 0 for value in learning_rates):
-        raise ValueError("Supplemental learning rates must be finite and positive.")
-
-    current_commit = get_git_commit()
-    if not current_commit or current_commit == "unknown":
-        raise RuntimeError("Supplemental experiments require an exact source revision.")
-    base_hash = sha256_file(base_path)
-    supplemental_hash = sha256_file(supplemental_path)
-    processed_dir = Path(base["paths"]["processed_data"])
-    index_path = processed_dir / f"mitbih_index_{protocol}.csv"
+def validate_rr_feature_artifacts(
+    config_path: str | Path,
+    config: dict,
+    index_path: str | Path,
+) -> dict:
+    """Validate current RR files, exact beat identities, and train only scaling provenance."""
+    index_path = Path(index_path)
     if not index_path.is_file():
-        raise FileNotFoundError(
-            f"Missing strict subject index {index_path}. Run preprocessing first."
+        raise FileNotFoundError(f"Processed MIT-BIH index is missing: {index_path}")
+    protocol = str(config.get("protocol", "strict_subject"))
+    data_cfg = config["data"]["mitbih"]
+    classes = tuple(data_cfg["primary_classes"])
+    if classes != tuple(AAMI_MACRO_CLASSES):
+        raise ValueError(
+            "Supplemental RR controls require the registered N, S, V, F target order."
         )
+    expected_commit = get_git_commit()
+    config_hash = sha256_file(config_path)
+    processed_root = Path(config["paths"]["processed_data"])
+    rr_root = processed_root / "rr_features"
+    metadata_path = rr_root / f"rr_feature_metadata_{protocol}.json"
+    if not metadata_path.is_file():
+        raise FileNotFoundError(
+            f"RR feature metadata is missing: {metadata_path}. "
+            "Run scripts/prepare_rr_features.py after G1 approval."
+        )
+    metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
 
-    g1_path = Path(base["paths"]["results"]) / "gates" / "G1_data_approval.json"
-    if require_g1:
-        from ecgstudy.experiment import validate_g1_data_approval
-
-        validate_g1_data_approval(base_path, base, index_path)
-        if not g1_path.is_file():
-            raise FileNotFoundError("Fresh primary G1 data review is required.")
-
-    rr_metadata = None
-    rr_directory = processed_dir / "rr_features"
-    rr_metadata_path = rr_directory / f"rr_feature_metadata_{protocol}.json"
-    if require_rr:
-        if not rr_metadata_path.is_file():
-            raise FileNotFoundError(
-                "RR feature artifacts are missing. Run scripts/prepare_rr_features.py."
+    required_metadata = {
+        "git_commit": expected_commit,
+        "config_sha256": config_hash,
+        "protocol": protocol,
+        "combined_index_sha256": sha256_file(index_path),
+        "scaler_fit_split": "train",
+        "annotation_symbols_or_labels_used_as_features": False,
+        "q_annotations_used_as_timing_landmarks": True,
+        "uses_following_rr": True,
+        "causal": False,
+        "deployment_status": "oracle, offline, annotation assisted",
+    }
+    for field, expected in required_metadata.items():
+        if metadata.get(field) != expected:
+            raise RuntimeError(
+                f"RR feature metadata field {field!r} is stale or invalid: "
+                f"expected {expected!r}, received {metadata.get(field)!r}."
             )
-        rr_metadata = json.loads(rr_metadata_path.read_text(encoding="utf-8"))
-        if rr_metadata.get("git_commit") != current_commit:
-            raise RuntimeError("RR feature artifacts belong to a different code revision.")
-        if rr_metadata.get("config_sha256") != base_hash:
-            raise RuntimeError("RR feature artifacts belong to a different base configuration.")
-        if rr_metadata.get("combined_index_sha256") != sha256_file(index_path):
-            raise RuntimeError("RR feature artifacts belong to a different combined index.")
-        if rr_metadata.get("protocol") != protocol:
-            raise RuntimeError("RR feature artifact protocol does not match strict_subject.")
-        if tuple(rr_metadata.get("target_classes", ())) != classes:
-            raise RuntimeError("RR feature artifacts do not use the registered four classes.")
-        if rr_metadata.get("scaler_fit_split") != "train":
-            raise RuntimeError("RR standardizer must be fitted on training beats only.")
-        if rr_metadata.get("deployment_status") != "oracle, offline, annotation assisted":
-            raise RuntimeError("RR feature deployment semantics are missing or changed.")
-        semantics = rr_metadata.get("feature_semantics", {})
-        if (
-            semantics.get("annotation_labels_used_as_feature_values") is not False
-            or semantics.get("q_annotations_used_as_timing_landmarks") is not True
-            or semantics.get("normalization_fit_split") != "train"
-        ):
-            raise RuntimeError("RR feature provenance or train only scaling metadata is invalid.")
-        for split in ("train", "validation", "test"):
-            artifact = rr_metadata.get("split_artifacts", {}).get(split)
-            if not isinstance(artifact, dict):
-                raise RuntimeError(f"RR feature metadata is missing the {split} split.")
-            feature_path = rr_directory / str(artifact.get("file", ""))
-            split_index_path = processed_dir / str(artifact.get("split_index_file", ""))
-            if not feature_path.is_file() or sha256_file(feature_path) != artifact.get("sha256"):
-                raise RuntimeError(f"RR {split} feature artifact is missing or has changed.")
-            if (
-                not split_index_path.is_file()
-                or sha256_file(split_index_path) != artifact.get("split_index_sha256")
-            ):
-                raise RuntimeError(f"RR {split} split index is missing or has changed.")
+    if tuple(metadata.get("feature_names", ())) != RR_FEATURE_NAMES:
+        raise RuntimeError("RR feature metadata does not match the current nine feature schema.")
+    if tuple(metadata.get("target_classes", ())) != classes:
+        raise RuntimeError("RR feature target classes do not match the N, S, V, F protocol.")
+    if not isinstance(metadata.get("scaler"), dict):
+        raise RuntimeError("RR feature metadata is missing its fitted training scaler.")
+    if metadata["scaler"].get("scaling") != "training_only_median_iqr":
+        raise RuntimeError("RR scaler is not recorded as training only median and IQR scaling.")
+    if int(metadata["scaler"].get("fit_rows", 0)) < 1:
+        raise RuntimeError("RR scaler has no recorded training fit rows.")
+
+    split_artifacts = metadata.get("split_artifacts", {})
+    if set(split_artifacts) != {"train", "validation", "test"}:
+        raise RuntimeError("RR metadata must contain train, validation, and test artifacts.")
+    validated = {}
+    for split in ("train", "validation", "test"):
+        split_index_path = index_path.with_name(
+            f"{index_path.stem}_{split}{index_path.suffix}"
+        )
+        entry = split_artifacts[split]
+        if not split_index_path.is_file():
+            raise FileNotFoundError(f"Split isolated {split} index is missing.")
+        if entry.get("split_index_file") != split_index_path.name:
+            raise RuntimeError(f"RR {split} split index filename is stale.")
+        split_hash = sha256_file(split_index_path)
+        if entry.get("split_index_sha256") != split_hash:
+            raise RuntimeError(f"RR {split} split index changed after feature generation.")
+
+        file_name = str(entry.get("file", ""))
+        if not file_name or Path(file_name).name != file_name:
+            raise RuntimeError(f"RR {split} feature artifact has an invalid filename.")
+        feature_path = rr_root / file_name
+        if not feature_path.is_file():
+            raise FileNotFoundError(f"RR {split} feature table is missing: {feature_path}")
+        feature_hash = sha256_file(feature_path)
+        if entry.get("sha256") != feature_hash:
+            raise RuntimeError(f"RR {split} feature table hash does not match its metadata.")
+
+        split_frame = pd.read_csv(split_index_path)
+        target_frame = split_frame.loc[
+            split_frame["label"].astype(str).isin(classes), ["record", "sample"]
+        ].reset_index(drop=True)
+        feature_frame = pd.read_csv(feature_path)
+        required_columns = {"record", "sample", *RR_FEATURE_NAMES}
+        missing = required_columns - set(feature_frame.columns)
+        if missing:
+            raise RuntimeError(
+                f"RR {split} feature table is missing columns: {sorted(missing)}."
+            )
+        if feature_frame[["record", "sample"]].duplicated().any():
+            raise RuntimeError(f"RR {split} feature table contains duplicate beat identities.")
+        expected_identities = target_frame.to_numpy(dtype=np.int64, copy=True)
+        try:
+            observed_identities = feature_frame[["record", "sample"]].to_numpy(
+                dtype=np.int64, copy=True
+            )
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise RuntimeError(f"RR {split} feature identities are not integer keys.") from exc
+        if not np.array_equal(observed_identities, expected_identities):
+            raise RuntimeError(
+                f"RR {split} feature identities are not exactly aligned to filtered target beats."
+            )
+        if int(entry.get("rows", -1)) != len(target_frame):
+            raise RuntimeError(f"RR {split} row count differs from the target split.")
+        values = feature_frame.loc[:, list(RR_FEATURE_NAMES)].to_numpy(dtype=np.float64)
+        if values.shape != (len(target_frame), len(RR_FEATURE_NAMES)):
+            raise RuntimeError(f"RR {split} feature values have an invalid shape.")
+        if not np.isfinite(values).all() or not np.isin(values[:, -3:], (0.0, 1.0)).all():
+            raise RuntimeError(f"RR {split} feature values or masks are invalid.")
+        validated[split] = {
+            "path": feature_path,
+            "sha256": feature_hash,
+            "rows": int(len(target_frame)),
+            "identity_sha256": entry.get("target_identity_sha256", ""),
+        }
 
     return {
-        "base_config": base,
-        "supplemental_config": supplemental,
-        "base_config_path": base_path,
-        "supplemental_config_path": supplemental_path,
-        "base_config_sha256": base_hash,
-        "supplemental_config_sha256": supplemental_hash,
-        "git_commit": current_commit,
+        "metadata": metadata,
+        "metadata_path": metadata_path,
+        "metadata_sha256": sha256_file(metadata_path),
+        "split_artifacts": validated,
+        "rr_root": rr_root,
         "protocol": protocol,
-        "primary_classes": classes,
-        "models": names,
-        "windows_seconds": windows,
-        "context_independent_models": context_independent_models,
-        "context_independent_reference_window_seconds": context_independent_reference_window,
-        "seeds": seeds,
-        "learning_rate_grid": learning_rates,
-        "processed_dir": processed_dir,
-        "index_path": index_path,
-        "signal_dir": processed_dir / "signals",
-        "rr_directory": rr_directory,
-        "rr_metadata_path": rr_metadata_path,
-        "rr_metadata": rr_metadata,
-        "g1_path": g1_path,
-        "supplemental_root": supplemental_root(base),
-        "gate_directory": gate_directory(base),
+        "classes": classes,
     }
 
 
-
-
-def supplemental_context_keys(
-    context: dict[str, Any],
-    model_name: str,
-) -> tuple[str, ...]:
-    """Return actual fitted contexts, excluding redundant RR-only repetitions."""
-    if model_name not in context["models"]:
-        raise ValueError(f"Unknown supplemental model: {model_name}")
-    if model_name in context["context_independent_models"]:
-        return ("context_independent",)
-    return tuple(format(float(value), "g") for value in context["windows_seconds"])
-
-
-def supplemental_reference_window(
-    context: dict[str, Any],
-    model_name: str,
-    context_key: str,
-) -> float:
-    """Resolve the window used to construct a dataset for one model context key."""
-    if context_key == "context_independent":
-        if model_name not in context["context_independent_models"]:
-            raise ValueError(f"{model_name} cannot use a context independent run key.")
-        return float(context["context_independent_reference_window_seconds"])
-    window = float(context_key)
-    if window not in context["windows_seconds"]:
-        raise ValueError(f"Unregistered supplemental waveform context: {context_key}")
-    if model_name in context["context_independent_models"]:
-        raise ValueError(f"{model_name} must use its context independent run key.")
-    return window
-
-
-def rr_feature_path(context: dict[str, Any], split: str) -> Path:
-    metadata = context.get("rr_metadata")
-    if not isinstance(metadata, dict):
-        raise RuntimeError("Validated RR feature metadata is required for this model.")
-    try:
-        filename = metadata["split_artifacts"][split]["file"]
-    except KeyError as exc:
-        raise ValueError(f"RR feature metadata has no {split} artifact.") from exc
-    return context["rr_directory"] / str(filename)
-
-
-def build_supplemental_dataset(
-    context: dict[str, Any],
-    model_name: str,
-    split: str,
-    window_seconds: float,
-) -> MITBIHWindowDataset:
-    if split not in {"train", "validation", "test"}:
-        raise ValueError(f"Unknown data split: {split}")
-    name = str(model_name)
-    if name not in SUPPLEMENTAL_MODEL_NAMES:
-        raise ValueError(f"Unknown supplemental model: {name}")
-    uses_rr = name in {"multiscale_cnn_rr", "rr_only"}
-    include_waveform = name != "rr_only"
-    return MITBIHWindowDataset(
-        context["index_path"],
-        context["signal_dir"],
-        split,
-        window_seconds,
-        context["base_config"]["data"]["mitbih"]["sampling_rate"],
-        include_classes=context["primary_classes"],
-        rr_feature_csv=rr_feature_path(context, split) if uses_rr else None,
-        include_waveform=include_waveform,
-    )
-
-
-def build_supplemental_loader(
-    dataset,
-    base_config: dict,
-    batch_size: int | None = None,
-    shuffle: bool = False,
-    seed: int = 0,
-) -> DataLoader:
-    training = base_config["training"]
-    batch = int(batch_size or training.get("micro_batch_size", 32))
-    if batch < 1:
-        raise ValueError("Supplemental batch size must be positive.")
-    if shuffle:
-        sampler = EpochCappedSampler(
-            dataset,
-            normal_cap=int(base_config["data"]["mitbih"].get("epoch_cap_n", 20000)),
-            seed=int(seed),
-        )
-        return DataLoader(
-            dataset,
-            batch_size=batch,
-            sampler=sampler,
-            num_workers=int(training.get("num_workers", 0)),
-            pin_memory=torch.cuda.is_available(),
-        )
-    return DataLoader(
-        dataset,
-        batch_size=batch,
-        shuffle=False,
-        num_workers=int(training.get("num_workers", 0)),
-        pin_memory=torch.cuda.is_available(),
-    )
-
-
-def build_supplemental_model_for_context(
-    context: dict[str, Any],
-    model_name: str,
-):
-    model_config = dict(context["base_config"])
-    model_config["model"] = dict(context["base_config"]["model"])
-    supplemental_model_config = context.get("supplemental_config", {}).get("model")
-    if supplemental_model_config is not None:
-        model_config["model"]["supplemental"] = dict(supplemental_model_config)
-    return build_supplemental_model(
-        model_name,
-        model_config,
-        input_channels=1,
-        num_classes=len(context["primary_classes"]),
-    )
-
-
-def supplemental_capacity_inventory(context: dict[str, Any]) -> dict[str, dict]:
-    inventory = {}
-    for name in context["models"]:
-        model = build_supplemental_model_for_context(context, name)
-        parameters = list(model.parameters())
-        trainable = [parameter for parameter in parameters if parameter.requires_grad]
-        total = int(sum(parameter.numel() for parameter in parameters))
-        trainable_total = int(sum(parameter.numel() for parameter in trainable))
-        if trainable_total <= 0 or total < trainable_total:
-            raise RuntimeError(f"Invalid parameter inventory for {name}.")
-        inventory[name] = {
-            "model_name": str(model.model_name),
-            "architecture": type(model).__name__,
-            "trainable_parameters": trainable_total,
-            "registered_parameters": total,
-            "trainable_parameter_tensors": len(trainable),
-            "registered_parameter_tensors": len(parameters),
-            "uses_waveform": name != "rr_only",
-            "uses_rr_features": name != "multiscale_cnn",
-            "context_behavior": (
-                "context_invariant"
-                if name in context.get("context_independent_models", ())
-                else "context_dependent"
-            ),
-            "num_classes": len(context["primary_classes"]),
-            "class_names": list(context["primary_classes"]),
-        }
-    return inventory
-
-
-def balanced_indices(labels, samples_per_class: int = 16, seed: int = 0) -> np.ndarray:
-    labels = np.asarray(labels, dtype=np.int64)
-    if labels.ndim != 1 or labels.size == 0:
-        raise ValueError("Balanced subset requires one dimensional non empty labels.")
-    if samples_per_class < 1:
-        raise ValueError("samples_per_class must be positive.")
-    rng = np.random.default_rng(int(seed))
-    chosen = []
-    for class_id in range(len(AAMI_MACRO_CLASSES)):
-        indices = np.flatnonzero(labels == class_id)
-        if indices.size < samples_per_class:
-            raise ValueError(
-                f"Class {AAMI_MACRO_CLASSES[class_id]} has {indices.size} examples, "
-                f"but {samples_per_class} are required."
-            )
-        chosen.extend(
-            rng.choice(indices, size=samples_per_class, replace=False).tolist()
-        )
-    return np.asarray(sorted(chosen), dtype=np.int64)
-
-
-def gate_report_path(context: dict[str, Any], gate_name: str) -> Path:
-    allowed = {"G2_capacity", "G3_overfit", "G4_compute", "G4_approval"}
-    if gate_name not in allowed:
-        raise ValueError(f"Unknown supplemental gate {gate_name!r}.")
-    return context["gate_directory"] / f"supplemental_{gate_name}.json"
-
-
-def write_supplemental_gate(context: dict[str, Any], gate_name: str, report: dict) -> Path:
-    path = gate_report_path(context, gate_name)
-    complete = {
-        **report,
-        "gate": gate_name,
-        "git_commit": context["git_commit"],
-        "base_config_sha256": context["base_config_sha256"],
-        "supplemental_config_sha256": context["supplemental_config_sha256"],
-        "protocol": context["protocol"],
-    }
-    write_json_atomic(path, complete)
-    return path
-
-
-def read_supplemental_gate(
-    context: dict[str, Any],
-    gate_name: str,
-    expected_status: str = "PASS",
+def validate_supplemental_g5_report(
+    report: dict,
+    config_path: str | Path,
+    config: dict,
+    require_approved: bool = True,
 ) -> dict:
-    path = gate_report_path(context, gate_name)
-    if not path.is_file():
-        raise FileNotFoundError(f"Supplemental gate {gate_name} is missing: {path}")
-    report = json.loads(path.read_text(encoding="utf-8"))
-    expected = {
-        "gate": gate_name,
-        "status": expected_status,
-        "git_commit": context["git_commit"],
-        "base_config_sha256": context["base_config_sha256"],
-        "supplemental_config_sha256": context["supplemental_config_sha256"],
-        "protocol": context["protocol"],
-    }
-    for key, value in expected.items():
-        if report.get(key) != value:
-            raise RuntimeError(
-                f"Supplemental gate {gate_name} has invalid {key}: "
-                f"{report.get(key)!r}, expected {value!r}."
-            )
+    """Validate the independent supplemental timing report against source and data revisions."""
+    expected_commit = get_git_commit()
+    config_hash = sha256_file(config_path)
+    if report.get("gate") != "G5":
+        raise ValueError("Supplemental compute report is not G5 evidence.")
+    if report.get("git_commit") != expected_commit:
+        raise RuntimeError("G5 report belongs to a different source revision.")
+    if report.get("config_sha256") != config_hash:
+        raise RuntimeError("G5 report belongs to a different configuration.")
+    if report.get("test_records_touched") is not False:
+        raise RuntimeError("G5 must never inspect test records.")
+    expected_models = set(SUPPLEMENTAL_MODEL_NAMES)
+    if set(report.get("models", {})) != expected_models:
+        raise RuntimeError("G5 must time all three registered supplemental controls.")
+    if set(report.get("window_measurements", {})) != expected_models:
+        raise RuntimeError("G5 lacks a model by window measurement map.")
+
+    windows = tuple(float(value) for value in report.get("windows_seconds", ()))
+    if windows != SUPPLEMENTAL_WINDOWS:
+        raise RuntimeError(
+            f"G5 must contain all registered windows {SUPPLEMENTAL_WINDOWS}."
+        )
+    measurements = report["window_measurements"]
+    for name in SUPPLEMENTAL_WAVEFORM_MODELS:
+        if set(measurements[name]) != {str(float(value)) for value in SUPPLEMENTAL_WINDOWS}:
+            raise RuntimeError(f"G5 lacks a complete four context timing grid for {name}.")
+    if set(measurements["rr_only"]) != {str(3.0)}:
+        raise RuntimeError(
+            "RR only has no waveform context length and must be timed once at the three second reference."
+        )
+
+    for name, rows in measurements.items():
+        for window_key, item in rows.items():
+            context = f"{name} at {window_key}s"
+            if item.get("status") != "completed":
+                raise RuntimeError(f"G5 timing is incomplete for {context}.")
+            _require_positive(item.get("epoch_time_s"), f"G5 epoch time for {context}")
+            _require_positive(item.get("peak_allocated_mb"), f"G5 peak memory for {context}")
+
+    if require_approved:
+        if report.get("status") != "approved_after_supplemental_budget_review":
+            raise RuntimeError("G5 supplemental compute budget has not been approved.")
+        tier = report.get("approved_tier")
+        if tier not in SUPPLEMENTAL_TIER_WINDOWS:
+            raise RuntimeError("G5 has no valid approved supplemental tier.")
+        expected_tier_windows = SUPPLEMENTAL_TIER_WINDOWS[tier]
+        recorded = tuple(
+            float(value)
+            for value in report.get("tier_estimate", {}).get("selected_windows_seconds", ())
+        )
+        if recorded != expected_tier_windows:
+            raise RuntimeError("G5 tier window list does not match its approved tier.")
     return report
 
 
-def supplemental_metadata_digest(context: dict[str, Any]) -> str:
-    """Hash the exact persisted RR feature metadata file used by this run."""
-    path = Path(context["rr_metadata_path"])
-    if not path.is_file():
-        raise FileNotFoundError(f"RR feature metadata is missing: {path}")
-    return sha256_file(path)
-
-
-def validate_supplemental_learning_rate_payload(
-    context: dict[str, Any],
-    payload: dict[str, Any],
-) -> dict[str, float]:
-    """Validate validation-selected LR evidence for the exact supplemental study."""
-    if not isinstance(payload, dict):
-        raise ValueError("Supplemental learning rate artifact must be a mapping.")
-    expected_fields = {
-        "git_commit": context["git_commit"],
-        "base_config_sha256": context["base_config_sha256"],
-        "supplemental_config_sha256": context["supplemental_config_sha256"],
-        "selection_window_seconds": float(
-            context["supplemental_config"]["learning_rate_selection_window_seconds"]
-        ),
-        "selection_seed": int(
-            context["supplemental_config"]["learning_rate_selection_seed"]
-        ),
-    }
-    for key, expected in expected_fields.items():
-        if payload.get(key) != expected:
-            raise RuntimeError(
-                f"Supplemental learning rate artifact has stale or mismatched {key}: "
-                f"{payload.get(key)!r}, expected {expected!r}."
-            )
-    expected_grid = [float(value) for value in context["learning_rate_grid"]]
-    observed_grid = payload.get("learning_rate_grid")
-    if not isinstance(observed_grid, list) or [
-        float(value) for value in observed_grid
-    ] != expected_grid:
-        raise RuntimeError("Supplemental learning rate artifact has a stale learning rate grid.")
-    expected_contexts = {
-        name: list(supplemental_context_keys(context, name))
-        for name in context["models"]
-    }
-    if payload.get("contexts_by_model") != expected_contexts:
-        raise RuntimeError("Supplemental learning rate artifact has stale context metadata.")
-    expected_loader_windows = {
-        name: float(context["supplemental_config"]["learning_rate_selection_window_seconds"])
-        for name in context["models"]
-    }
-    observed_loader_windows = payload.get("selection_loader_window_seconds")
-    if observed_loader_windows != expected_loader_windows:
-        raise RuntimeError(
-            "Supplemental learning rate artifact has stale loader reference windows."
+def load_supplemental_gates(
+    config_path: str | Path,
+    config: dict,
+    rr_artifacts: dict,
+    require_approved: bool = True,
+) -> tuple[dict, Path, str]:
+    results_root = Path(config["paths"]["results"])
+    gate_path = results_root / "gates" / "G5_supplemental_compute.json"
+    if not gate_path.is_file():
+        raise FileNotFoundError(
+            f"G5 supplemental compute evidence is missing: {gate_path}."
         )
-    if payload.get("validation_only") is not True or payload.get("test_records_touched") is not False:
-        raise RuntimeError("Supplemental learning rate selection must use validation only and never touch test data.")
-    models = payload.get("models")
-    if not isinstance(models, dict) or set(models) != set(context["models"]):
-        raise ValueError("Supplemental learning rate artifact must contain exactly all three models.")
+    report = json.loads(gate_path.read_text(encoding="utf-8"))
+    validate_supplemental_g5_report(report, config_path, config, require_approved)
+    current_rr_hash = rr_artifacts["metadata_sha256"]
+    if report.get("rr_feature_metadata_sha256") != current_rr_hash:
+        raise RuntimeError(
+            "G5 timings were measured against different RR feature artifacts. Rerun G5."
+        )
+    return report, gate_path, sha256_file(gate_path)
 
-    selected = {}
-    grid = tuple(float(value) for value in context["learning_rate_grid"])
-    for name in context["models"]:
-        result = models[name]
-        if not isinstance(result, dict):
-            raise ValueError(f"Supplemental learning rate result for {name} is invalid.")
-        rate = float(result.get("learning_rate", float("nan")))
-        if not np.isfinite(rate) or rate not in grid:
-            raise ValueError(f"Supplemental learning rate for {name} is outside the registered grid.")
-        trials = result.get("trials")
-        if not isinstance(trials, list) or len(trials) != len(grid):
-            raise ValueError(f"Supplemental learning rate trials are incomplete for {name}.")
-        observed_rates = [float(trial.get("learning_rate", float("nan"))) for trial in trials]
-        if sorted(observed_rates) != sorted(grid):
-            raise ValueError(f"Supplemental learning rate trials do not match the registered grid for {name}.")
-        scores = [float(trial.get("best_validation_macro_f1", float("nan"))) for trial in trials]
-        if not np.isfinite(np.asarray(scores, dtype=np.float64)).all():
-            raise ValueError(f"Supplemental validation scores are non finite for {name}.")
-        best_score = max(scores)
-        best_rates = [
-            float(trial["learning_rate"])
-            for trial in trials
-            if float(trial["best_validation_macro_f1"]) == best_score
-        ]
-        expected_rate = min(best_rates)
-        if rate != expected_rate:
-            raise ValueError(
-                f"Supplemental selected learning rate for {name} does not follow the "
-                "highest validation macro F1 and lower learning rate tie break."
-            )
-        selected[name] = rate
-    return selected
 
+def load_supplemental_learning_rates(
+    path: str | Path,
+    config_path: str | Path,
+    rr_artifacts: dict,
+) -> tuple[dict, str]:
+    target = Path(path)
+    if not target.is_file():
+        raise FileNotFoundError(
+            f"Supplemental learning rates are missing: {target}. "
+            "Run scripts/select_supplemental_learning_rates.py first."
+        )
+    payload = json.loads(target.read_text(encoding="utf-8"))
+    if payload.get("git_commit") != get_git_commit():
+        raise RuntimeError("Supplemental learning rates belong to a different source revision.")
+    if payload.get("config_sha256") != sha256_file(config_path):
+        raise RuntimeError("Supplemental learning rates belong to a different configuration.")
+    if payload.get("rr_feature_metadata_sha256") != rr_artifacts["metadata_sha256"]:
+        raise RuntimeError("Supplemental learning rates use different RR feature artifacts.")
+    if set(payload.get("models", {})) != set(SUPPLEMENTAL_MODEL_NAMES):
+        raise RuntimeError("Supplemental learning rates must cover all three registered controls.")
+    for name in SUPPLEMENTAL_MODEL_NAMES:
+        _require_positive(
+            payload["models"][name].get("learning_rate"),
+            f"Selected supplemental learning rate for {name}",
+        )
+    return payload, sha256_file(target)
+
+
+def build_supplemental_datasets(
+    config: dict,
+    index_path: str | Path,
+    rr_artifacts: dict,
+    model_name: str,
+    window_seconds: float,
+    include_test: bool = False,
+) -> tuple[dict, dict]:
+    """Construct only requested split datasets, with RR and waveform use explicit."""
+    if model_name not in SUPPLEMENTAL_MODEL_NAMES:
+        raise ValueError(f"Unknown supplemental model {model_name!r}.")
+    data_cfg = config["data"]["mitbih"]
+    protocol = str(config.get("protocol", "strict_subject"))
+    processed_root = Path(config["paths"]["processed_data"])
+    signal_dir = processed_root / "signals"
+    uses_rr = model_name in {"multiscale_cnn_rr", "rr_only"}
+    include_waveform = model_name != "rr_only"
+    rr_path = None
+    if uses_rr:
+        rr_path = rr_artifacts["split_artifacts"]["train"]["path"].parent / (
+            f"rr_features_{protocol}_"
+        )
+    datasets = {}
+    for split in (("train", "validation", "test") if include_test else ("train", "validation")):
+        feature_csv = None
+        if uses_rr:
+            feature_csv = rr_artifacts["split_artifacts"][split]["path"]
+        datasets[split] = MITBIHWindowDataset(
+            index_path,
+            signal_dir,
+            split,
+            float(window_seconds),
+            int(data_cfg["sampling_rate"]),
+            include_classes=tuple(data_cfg["primary_classes"]),
+            rr_feature_csv=feature_csv,
+            include_waveform=include_waveform,
+        )
+    return datasets, {
+        "uses_rr": uses_rr,
+        "uses_waveform": include_waveform,
+        "rr_feature_metadata_sha256": rr_artifacts["metadata_sha256"],
+        "rr_split_hashes": {
+            split: entry["sha256"] for split, entry in rr_artifacts["split_artifacts"].items()
+        } if uses_rr else {},
+    }
+
+
+def build_supplemental_loaders(
+    config: dict,
+    datasets: dict,
+    seed: int,
+):
+    """Build the same capped train distribution and deterministic validation loader."""
+    from ecgstudy.data.datasets import EpochCappedSampler
+
+    train_cfg = config["training"]
+    data_cfg = config["data"]["mitbih"]
+    batch_size = int(train_cfg.get("micro_batch_size", 32))
+    effective_batch = int(train_cfg.get("effective_batch_size", 128))
+    num_workers = int(train_cfg.get("num_workers", 0))
+    train_sampler = EpochCappedSampler(
+        datasets["train"],
+        normal_cap=int(data_cfg.get("epoch_cap_n", 20000)),
+        seed=int(seed),
+    )
+    loaders = {
+        "train": DataLoader(
+            datasets["train"],
+            batch_size=batch_size,
+            sampler=train_sampler,
+            num_workers=num_workers,
+            pin_memory=bool(__import__("torch").cuda.is_available()),
+        ),
+        "validation": DataLoader(
+            datasets["validation"],
+            batch_size=batch_size,
+            shuffle=False,
+            num_workers=num_workers,
+            pin_memory=bool(__import__("torch").cuda.is_available()),
+        ),
+    }
+    if "test" in datasets:
+        loaders["test"] = DataLoader(
+            datasets["test"],
+            batch_size=batch_size,
+            shuffle=False,
+            num_workers=num_workers,
+            pin_memory=bool(__import__("torch").cuda.is_available()),
+        )
+    classes = len(tuple(data_cfg["primary_classes"]))
+    weights = inverse_frequency_weights(
+        datasets["train"].labels,
+        classes,
+        float(train_cfg.get("class_weight_clip", 20.0)),
+        normal_cap=int(data_cfg.get("epoch_cap_n", 20000)),
+    )
+    return loaders, weights, {
+        "batch_size": batch_size,
+        "effective_batch_size": effective_batch,
+        "accumulation_steps": max(1, math.ceil(effective_batch / batch_size)),
+        "class_weights": weights.tolist(),
+    }
