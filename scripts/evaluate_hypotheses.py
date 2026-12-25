@@ -86,6 +86,12 @@ def h5c_noninferiority_verdict(
             "not_evaluated",
             "No strict-subject 12 second full hybrid versus Mamba crossed bootstrap interval is available.",
         )
+    if len(selected) != 1:
+        return (
+            "not_evaluated",
+            "Expected exactly one strict-subject 12 second full hybrid versus Mamba comparison; "
+            f"found {len(selected)} candidate rows.",
+        )
 
     expected_interval = "paired crossed patient and training-seed percentile bootstrap"
     if not selected["interval_type"].astype(str).eq(expected_interval).all():
@@ -111,28 +117,37 @@ def h5c_noninferiority_verdict(
             f"H5(c) requires at least {minimum_resamples} crossed bootstrap resamples.",
         )
 
-    def parse_seed_ids(value) -> set[int]:
+    def parse_seed_ids(value) -> tuple[list[int], set[int]]:
         try:
-            return {
+            parsed = [
                 int(item.strip())
                 for item in str(value).split(",")
                 if item.strip()
-            }
+            ]
+            return parsed, set(parsed)
         except (TypeError, ValueError):
-            return set()
+            return [], set()
 
-    observed_seed_sets = [parse_seed_ids(value) for value in selected["seed_ids"].tolist()]
+    parsed_seed_ids = [
+        parse_seed_ids(value) for value in selected["seed_ids"].tolist()
+    ]
+    observed_seed_sets = [seed_set for _, seed_set in parsed_seed_ids]
+    seed_lists_are_unique = all(
+        len(values) == len(set(values)) for values, _ in parsed_seed_ids
+    )
     recorded_counts = pd.to_numeric(selected["n_seeds"], errors="coerce")
-    complete_seed_coverage = all(
-        seed_set == expected for seed_set in observed_seed_sets
-    ) and bool(recorded_counts.eq(len(expected)).all())
+    complete_seed_coverage = (
+        seed_lists_are_unique
+        and all(seed_set == expected for seed_set in observed_seed_sets)
+        and bool(recorded_counts.eq(len(expected)).all())
+    )
     if not complete_seed_coverage:
-        observed = [sorted(seed_set) for seed_set in observed_seed_sets]
+        observed = [values for values, _ in parsed_seed_ids]
         return (
             "inconclusive",
-            f"H5(c) needs every registered training seed {sorted(expected)} for a confirmatory "
-            f"non-inferiority decision. Observed seed sets: {observed}. "
-            "Reduced seed tiers are exploratory and cannot confirm non-inferiority.",
+            f"H5(c) needs every registered training seed exactly once: {sorted(expected)}. "
+            f"Observed seed lists: {observed}. Reduced seed tiers are exploratory and "
+            "cannot confirm non-inferiority.",
         )
 
     selected["hybrid_ci_low"] = np.where(

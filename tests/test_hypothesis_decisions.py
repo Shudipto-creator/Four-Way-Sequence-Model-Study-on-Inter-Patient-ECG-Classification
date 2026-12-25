@@ -136,3 +136,25 @@ def test_h5c_rejects_too_few_bootstrap_resamples():
     )
     assert status == "not_evaluated"
     assert "at least 2000" in evidence
+
+
+
+def test_h5c_rejects_duplicate_seed_ids():
+    status, evidence = h5c_noninferiority_verdict(
+        pd.DataFrame([crossed_row(seed_ids="0,1,2,3,3", n_seeds=5)]),
+        [0, 1, 2, 3, 4],
+        margin=0.01,
+    )
+    assert status == "inconclusive"
+    assert "exactly once" in evidence
+
+
+def test_h5c_rejects_duplicate_comparison_rows():
+    row = crossed_row()
+    status, evidence = h5c_noninferiority_verdict(
+        pd.DataFrame([row, row]),
+        [0, 1, 2, 3, 4],
+        margin=0.01,
+    )
+    assert status == "not_evaluated"
+    assert "exactly one" in evidence
