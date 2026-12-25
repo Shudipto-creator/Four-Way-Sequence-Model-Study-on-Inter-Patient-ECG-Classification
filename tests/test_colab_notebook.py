@@ -105,3 +105,24 @@ def test_colab_notebook_pins_audited_four_class_source_revision():
     assert f'SOURCE_REF = "{expected_commit}"' in code_text
     assert "if tuple(logits.shape) != (2, 4):" in code_text
     assert "if tuple(logits.shape) != (2, 5):" not in code_text
+
+
+def test_colab_mamba_preflight_resolves_pinned_src_package_before_import():
+    notebook = load_notebook()
+    code = code_cells(notebook)
+    flattened = "\\n".join(code)
+    assert 'PROJECT_SRC = (SOURCE_DIR / "src").resolve()' in flattened
+    assert 'PROJECT_PACKAGE_INIT = PROJECT_SRC / "ecgstudy" / "__init__.py"' in flattened
+    assert "sys.path.insert(0, project_src_string)" in flattened
+    assert 'os.environ["PYTHONPATH"] = os.pathsep.join(' in flattened
+    assert "resolved_package_init = Path(ecgstudy.__file__).resolve()" in flattened
+    assert "from ecgstudy.models.factory import build_model" in flattened
+
+
+def test_colab_editable_install_checks_the_expected_ecgstudy_origin():
+    notebook = load_notebook()
+    code = code_cells(notebook)
+    flattened = "\\n".join(code)
+    assert 'project_spec = importlib.util.find_spec("ecgstudy")' in flattened
+    assert "actual_package_init = Path(project_spec.origin).resolve()" in flattened
+    assert "actual_package_init != expected_package_init" in flattened
