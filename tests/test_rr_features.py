@@ -1,0 +1,136 @@
+import numpy as np
+import pandas as pd
+import pytest
+
+from ecgstudy.data.rr_features import (
+    RR_FEATURE_NAMES,
+    RRFeatureStandardizer,
+    derive_rr_features,
+)
+
+
+def test_rr_features_use_all_aami_timestamps_including_q_without_using_labels():
+    annotations = pd.DataFrame({
+        "record": [100, 100, 100, 100],
+        "sample": [100, 200, 500, 900],
+        "label": ["N", "Q", "V", "N"],
+        "symbol": ["N", "/", "V", "N"],
+    })
+    targets = pd.DataFrame({
+        "record": [100, 100, 100],
+        "sample": [500, 900, 200],
+    })
+    first = derive_rr_features(annotations, targets, sampling_rate_hz=360)
+    annotations[["label", "symbol"]] = [
+        ["F", "N"], ["S", "V"], ["Q", "/"], ["V", "F"]
+    ]
+    second = derive_rr_features(annotations, targets, sampling_rate_hz=360)
+
+    np.testing.assert_array_equal(first, second)
+    target_500 = first[0]
+    assert target_500[0] == pytest.approx(300 / 360)
+    assert target_500[1] == pytest.approx(400 / 360)
+    assert target_500[2] == pytest.approx(200 / 360)
+    assert target_500[6:].tolist() == [1.0, 1.0, 1.0]
+
+
+def test_rr_feature_boundaries_are_masked_not_encoded_as_fake_zero_intervals():
+    annotations = pd.DataFrame({
+        "record": [100, 100, 100],
+        "sample": [100, 200, 500],
+    })
+    targets = annotations.copy()
+    features = derive_rr_features(annotations, targets, sampling_rate_hz=100)
+
+    assert features[0, 0] == 0.0
+    assert features[0, 6:].tolist() == [0.0, 1.0, 0.0]
+    assert features[-1, 1] == 0.0
+    assert features[-1, 6:].tolist() == [1.0, 0.0, 1.0]
+
+
+def test_rr_features_never_cross_record_boundaries():
+    annotations = pd.DataFrame({
+        "record": [100, 100, 200, 200],
+        "sample": [100, 500, 200, 800],
+    })
+    targets = pd.DataFrame({
+        "record": [100, 200],
+        "sample": [500, 200],
+    })
+    features = derive_rr_features(annotations, targets, sampling_rate_hz=100)
+
+    assert features[0, 0] == pytest.approx(4.0)
+    assert features[0, 1] == 0.0
+    assert features[1, 0] == 0.0
+    assert features[1, 1] == pytest.approx(6.0)
+
+
+def test_rr_features_reject_duplicate_annotation_positions():
+    annotations = pd.DataFrame({
+        "record": [100, 100, 100],
+        "sample": [100, 200, 200],
+    })
+    targets = pd.DataFrame({"record": [100], "sample": [200]})
+    with pytest.raises(ValueError, match="duplicate or non-increasing"):
+        derive_rr_features(annotations, targets, sampling_rate_hz=360)
+
+
+def test_rr_features_reject_targets_absent_from_annotation_index():
+    annotations = pd.DataFrame({
+        "record": [100, 100],
+        "sample": [100, 200],
+    })
+    targets = pd.DataFrame({"record": [100], "sample": [300]})
+    with pytest.raises(ValueError, match="absent from annotation_index"):
+        derive_rr_features(annotations, targets, sampling_rate_hz=360)
+
+
+def test_rr_feature_standardizer_uses_training_statistics_and_preserves_masks():
+    training = np.asarray([
+        [0.2, 0.4, 0.3, 0.8, 1.2, 0.5, 1, 1, 1],
+        [0.3, 0.5, 0.3, 1.0, 1.7, 0.6, 1, 1, 1],
+        [0.0, 0.6, 0.4, 0.0, 1.5, 0.0, 0, 1, 1],
+        [0.4, 0.0, 0.35, 1.2, 0.0, 0.0, 1, 0, 1],
+    ], dtype=np.float32)
+    validation = np.asarray([
+        [10.0, 20.0, 30.0, 40.0, 50.0, 60.0, 1, 1, 1]
+    ], dtype=np.float32)
+
+    scaler = RRFeatureStandardizer().fit(training)
+    before = scaler.to_dict()
+    transformed = scaler.transform(validation)
+    after = scaler.to_dict()
+
+    assert before == after
+    assert transformed.shape == validation.shape
+    assert transformed[0, 6:].tolist() == [1.0, 1.0, 1.0]
+    expected_first = (
+        validation[0, 0] - scaler.center_[0]
+    ) / scaler.scale_[0]
+    assert transformed[0, 0] == pytest.approx(expected_first)
+    assert scaler.to_dict()["fit_rows"] == len(training)
+
+
+def test_rr_feature_standardizer_zeros_missing_values_and_rejects_unfitted_transform():
+    scaler = RRFeatureStandardizer()
+    with pytest.raises(RuntimeError, match="fitted on training data"):
+        scaler.transform(np.zeros((1, len(RR_FEATURE_NAMES)), dtype=np.float32))
+
+    training = np.asarray([
+        [0.2, 0.0, 0.3, 1.0, 0.0, 0.0, 1, 0, 1],
+        [0.3, 0.4, 0.3, 1.0, 1.3, 0.75, 1, 1, 1],
+    ], dtype=np.float32)
+    scaler.fit(training)
+    transformed = scaler.transform(training)
+    assert transformed[0, 1] == 0.0
+    assert transformed[0, 4] == 0.0
+    assert transformed[0, 5] == 0.0
+    assert transformed[0, 6:].tolist() == [1.0, 0.0, 1.0]
+
+
+def test_rr_feature_standardizer_rejects_invalid_masks():
+    scaler = RRFeatureStandardizer()
+    invalid = np.zeros((2, len(RR_FEATURE_NAMES)), dtype=np.float32)
+    invalid[0, 6] = 0.5
+    with pytest.raises(ValueError, match="only zero or one"):
+        scaler.fit(invalid)
