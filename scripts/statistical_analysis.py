@@ -16,7 +16,7 @@ from ecgstudy.stats import (
     fit_loglog_slope,
     verify_prediction_alignment,
 )
-from ecgstudy.utils import get_git_commit, utc_timestamp, validate_artifact_revision
+from ecgstudy.utils import get_git_commit, load_yaml, utc_timestamp, validate_artifact_revision
 
 
 def load_prediction(path: Path):
@@ -43,9 +43,29 @@ def verify_aligned(reference: dict, candidate: dict, context: str):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--results", default="results")
-    parser.add_argument("--resamples", type=int, default=2000)
+    parser.add_argument("--config", default="configs/base.yaml")
+    parser.add_argument("--resamples", type=int, default=None)
     parser.add_argument("--seed", type=int, default=20261215)
     args = parser.parse_args()
+
+    config = load_yaml(args.config)
+    evaluation = config["evaluation"]
+    confirmatory_resamples = int(evaluation["confirmatory_bootstrap_resamples"])
+    confirmatory_confidence = float(evaluation["confirmatory_confidence_level"])
+    expected_confidence = 1.0 - (
+        float(evaluation["confirmatory_familywise_alpha"])
+        / len(evaluation["confirmatory_hypothesis_families"])
+    )
+    if not np.isclose(confirmatory_confidence, expected_confidence, rtol=0.0, atol=1e-12):
+        raise ValueError("Confirmatory confidence level does not match the registered familywise alpha.")
+    if args.resamples is not None and args.resamples < confirmatory_resamples:
+        raise ValueError(
+            f"Confirmatory analysis requires at least {confirmatory_resamples} bootstrap resamples."
+        )
+    resamples = max(
+        confirmatory_resamples,
+        int(args.resamples) if args.resamples is not None else confirmatory_resamples,
+    )
 
     root = Path(args.results)
     run_path = root / "runs.csv"
@@ -91,7 +111,7 @@ def main():
             result = cluster_bootstrap_paired_macro_f1(
                 output_a["y_true"], output_a["y_pred"], output_b["y_pred"],
                 output_a["subject_groups"], labels=(0, 1, 2, 3),
-                n_resamples=args.resamples, confidence=0.95,
+                n_resamples=resamples, confidence=confirmatory_confidence,
                 seed=args.seed + int(group_key[2]) + sum(ord(c) for c in model_a + model_b),
             )
             per_seed_rows.append({
@@ -133,7 +153,7 @@ def main():
                 predictions_b[run_seed] = output_b["y_pred"]
             result = cluster_bootstrap_seed_averaged_paired_macro_f1(
                 anchor["y_true"], predictions_a, predictions_b, anchor["subject_groups"],
-                labels=(0, 1, 2, 3), n_resamples=args.resamples, confidence=0.95,
+                labels=(0, 1, 2, 3), n_resamples=resamples, confidence=confirmatory_confidence,
                 seed=args.seed + sum(ord(c) for c in model_a + model_b) + int(round(float(window) * 100)),
             )
             seed_averaged_rows.append({
@@ -162,7 +182,7 @@ def main():
                 predictions_b[run_seed] = output_b["y_pred"]
             result = cluster_seed_bootstrap_paired_macro_f1(
                 anchor["y_true"], predictions_a, predictions_b, anchor["subject_groups"],
-                labels=(0, 1, 2, 3), n_resamples=args.resamples, confidence=0.95,
+                labels=(0, 1, 2, 3), n_resamples=resamples, confidence=confirmatory_confidence,
                 seed=args.seed + sum(ord(c) for c in model_a + model_b)
                 + int(round(float(window) * 100)) + 700_001,
             )
@@ -208,7 +228,7 @@ def main():
             predictions[run_seed] = current["y_pred"]
         result = cluster_bootstrap_seed_averaged_metric(
             anchor["y_true"], predictions, anchor["subject_groups"],
-            labels=(0, 1, 2, 3), n_resamples=args.resamples, confidence=0.95,
+            labels=(0, 1, 2, 3), n_resamples=resamples, confidence=confirmatory_confidence,
             seed=args.seed + sum(ord(char) for char in model_name)
             + int(round(float(window) * 100)),
         )
@@ -262,7 +282,7 @@ def main():
             macro = cluster_bootstrap_seed_averaged_paired_macro_f1(
                 anchor["y_true"], long_predictions, short_predictions,
                 anchor["subject_groups"], labels=(0, 1, 2, 3),
-                n_resamples=args.resamples, confidence=0.95,
+                n_resamples=resamples, confidence=confirmatory_confidence,
                 seed=args.seed + sum(ord(char) for char in model_name)
                 + int(round(long_window * 100)),
             )
@@ -276,7 +296,7 @@ def main():
                 class_result = cluster_bootstrap_seed_averaged_paired_macro_f1(
                     anchor["y_true"], long_predictions, short_predictions,
                     anchor["subject_groups"], labels=(class_id,),
-                    n_resamples=args.resamples, confidence=0.95,
+                    n_resamples=resamples, confidence=confirmatory_confidence,
                     seed=args.seed + class_id * 1000
                     + sum(ord(char) for char in model_name)
                     + int(round(long_window * 100)),

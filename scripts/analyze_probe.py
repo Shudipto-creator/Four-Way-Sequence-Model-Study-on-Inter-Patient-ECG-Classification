@@ -12,7 +12,7 @@ from ecgstudy.stats import (
     bootstrap_seed_averaged_accuracy_multiway,
 )
 from ecgstudy.utils import (
-    get_git_commit, utc_timestamp, validate_artifact_revision,
+    get_git_commit, load_yaml, utc_timestamp, validate_artifact_revision,
 )
 
 
@@ -48,9 +48,29 @@ def load_prediction(row: pd.Series) -> dict:
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--results", default="results")
-    parser.add_argument("--resamples", type=int, default=2000)
+    parser.add_argument("--config", default="configs/base.yaml")
+    parser.add_argument("--resamples", type=int, default=None)
     parser.add_argument("--seed", type=int, default=20261216)
     args = parser.parse_args()
+
+    config = load_yaml(args.config)
+    evaluation = config["evaluation"]
+    confirmatory_resamples = int(evaluation["confirmatory_bootstrap_resamples"])
+    confirmatory_confidence = float(evaluation["confirmatory_confidence_level"])
+    expected_confidence = 1.0 - (
+        float(evaluation["confirmatory_familywise_alpha"])
+        / len(evaluation["confirmatory_hypothesis_families"])
+    )
+    if not np.isclose(confirmatory_confidence, expected_confidence, rtol=0.0, atol=1e-12):
+        raise ValueError("Confirmatory confidence level does not match the registered familywise alpha.")
+    if args.resamples is not None and args.resamples < confirmatory_resamples:
+        raise ValueError(
+            f"Confirmatory probe analysis requires at least {confirmatory_resamples} resamples."
+        )
+    resamples = max(
+        confirmatory_resamples,
+        int(args.resamples) if args.resamples is not None else confirmatory_resamples,
+    )
 
     root = Path(args.results)
     ledger_path = root / "probe.csv"
@@ -140,8 +160,8 @@ def main():
                 predictions_b,
                 anchor["key_subject_groups"].astype(str),
                 anchor["filler_subject_groups"].astype(str),
-                n_resamples=args.resamples,
-                confidence=0.95,
+                n_resamples=resamples,
+                confidence=confirmatory_confidence,
                 seed=args.seed + int(distance)
                 + sum(ord(char) for char in label),
             )
@@ -193,8 +213,8 @@ def main():
             predictions,
             anchor_prediction["key_subject_groups"].astype(str),
             anchor_prediction["filler_subject_groups"].astype(str),
-            n_resamples=args.resamples,
-            confidence=0.95,
+            n_resamples=resamples,
+            confidence=confirmatory_confidence,
             seed=args.seed + int(distance)
             + sum(ord(char) for char in str(model_family_name) + str(variant)),
         )
