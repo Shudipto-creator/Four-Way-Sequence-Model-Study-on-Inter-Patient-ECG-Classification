@@ -45,8 +45,6 @@ def main() -> None:
     inventory = supplemental_capacity_inventory(context)
     reference_lr = float(context["learning_rate_grid"][1])
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    measurements = {name: {} for name in context["models"]}
-
     contexts_by_model = {
         model_name: supplemental_context_keys(context, model_name)
         for model_name in context["models"]

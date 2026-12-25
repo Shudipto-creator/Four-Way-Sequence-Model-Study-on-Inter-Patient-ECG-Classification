@@ -122,10 +122,16 @@ def validate_profile_artifacts(
     }:
         raise ValueError("Supplemental profiling seed does not match the registered profile seed.")
 
+    expected_contexts = {
+        model: list(supplemental_context_keys(context, model))
+        for model in context["models"]
+    }
+    if metadata.get("contexts_by_model") != expected_contexts:
+        raise RuntimeError("Supplemental profile context metadata does not match the registered model inputs.")
     expected = {
         (model, context_key, batch)
         for model in context["models"]
-        for context_key in supplemental_context_keys(context, model)
+        for context_key in expected_contexts[model]
         for batch in (1, 32)
     }
     observed = {
@@ -149,6 +155,19 @@ def validate_profile_artifacts(
         peak = pd.to_numeric(frame["peak_allocated_mb"], errors="coerce").to_numpy(dtype=np.float64)
         if not np.isfinite(peak).all() or np.any(peak <= 0):
             raise ValueError("GPU supplemental profiling must report positive peak allocated memory.")
+    for row in frame.itertuples(index=False):
+        expected_behavior = (
+            "context_invariant"
+            if str(row.window_s) == "context_independent"
+            else "context_dependent"
+        )
+        expected_reference_window = supplemental_reference_window(
+            context, str(row.model), str(row.window_s)
+        )
+        if str(row.context_behavior) != expected_behavior:
+            raise ValueError("Supplemental profile context behavior is inconsistent.")
+        if float(row.reference_window_s) != expected_reference_window:
+            raise ValueError("Supplemental profile reference window is inconsistent.")
     scope = frame["mac_operator_scope"].astype(str)
     if not scope.eq(str(metadata.get("mac_operator_scope", ""))).all():
         raise ValueError("Supplemental profile rows do not match the declared MAC operator scope.")
@@ -168,6 +187,11 @@ def validate_metadata_and_prediction(
     expected_window = (
         None if context_key == "context_independent" else float(context_key)
     )
+    expected_context_behavior = (
+        "context_invariant"
+        if context_key == "context_independent"
+        else "context_dependent"
+    )
     reference_window = supplemental_reference_window(
         context, expected_model, context_key
     )
@@ -180,11 +204,7 @@ def validate_metadata_and_prediction(
         "model": expected_model,
         "context_key": context_key,
         "window_seconds": expected_window,
-        "context_behavior": (
-            "context_invariant"
-            if context_key == "context_independent"
-            else "context_dependent"
-        ),
+        "context_behavior": expected_context_behavior,
         "training_reference_window_seconds": reference_window,
         "seed": int(row.seed),
     }
@@ -228,6 +248,8 @@ def validate_metadata_and_prediction(
     }
     if input_mode != expected_mode:
         raise RuntimeError(f"Supplemental input mode metadata is wrong for {run_id}.")
+    if str(row.context_behavior) != expected_context_behavior:
+        raise RuntimeError(f"Supplemental ledger context behavior is wrong for {run_id}.")
 
     rr_metadata_digest = sha256_file(context["rr_metadata_path"])
     if metadata.get("rr_feature_metadata_sha256") != rr_metadata_digest:
@@ -261,6 +283,13 @@ def validate_metadata_and_prediction(
         ledger_value = int(getattr(row, f"support_{name}"))
         if ledger_value != value:
             raise ValueError(f"Supplemental ledger test support for {name} is wrong for {run_id}.")
+
+
+def prediction_context_key(context: dict, model_name: str, waveform_window: float) -> str:
+    """Resolve the prediction archive key for a waveform context comparison."""
+    if model_name in context["context_independent_models"]:
+        return "context_independent"
+    return format(float(waveform_window), "g")
 
 
 def validate_identity_matrix(
@@ -428,7 +457,7 @@ def main() -> None:
             for batch_size in (1, 32):
                 profiled = profile.loc[
                     (profile["model"] == model_name)
-                    & (pd.to_numeric(profile["window_s"]) == float(window))
+                    & (profile["window_s"].astype(str) == context_key)
                     & (profile["batch_size"] == batch_size)
                 ]
                 row[f"latency_ms_median_batch{batch_size}"] = float(
@@ -458,18 +487,12 @@ def main() -> None:
         for pair_index, (model_a, model_b, rationale) in enumerate(PAIRWISE_COMPARISONS):
             result = cluster_seed_bootstrap_paired_macro_f1(
                 y_true,
-                predictions[(
-                    model_a,
-                    "context_independent"
-                    if model_a in context["context_independent_models"]
-                    else context_key,
-                )],
-                predictions[(
-                    model_b,
-                    "context_independent"
-                    if model_b in context["context_independent_models"]
-                    else context_key,
-                )],
+                predictions[
+                    (model_a, prediction_context_key(context, model_a, window))
+                ],
+                predictions[
+                    (model_b, prediction_context_key(context, model_b, window))
+                ],
                 groups,
                 labels=(0, 1, 2, 3),
                 n_resamples=bootstrap_resamples,
@@ -501,7 +524,13 @@ def main() -> None:
                 "multiplicity_adjustment": "none",
                 "note": (
                     "Architecture and capacity differ. This paired crossed bootstrap is "
-                    "descriptive and does not establish a confirmatory superiority claim."
+                    "descriptive and does not establish a confirmatory superiority claim. "
+                    + (
+                        "The RR-only prediction archive is reused across waveform contexts; "
+                        "these repeated contrasts are dependent."
+                        if model_a == "rr_only" or model_b == "rr_only"
+                        else ""
+                    )
                 ),
             })
 
@@ -524,6 +553,11 @@ def main() -> None:
             name: list(supplemental_context_keys(context, name))
             for name in context["models"]
         },
+        "unique_fitted_runs_expected": sum(
+            len(supplemental_context_keys(context, name)) * len(context["seeds"])
+            for name in context["models"]
+        ),
+        "rr_only_predictions_reused_across_waveform_contexts": True,
         "class_names": list(context["primary_classes"]),
         "analysis_status": "exploratory_only",
         "paired_interval_type": "paired crossed patient and training-seed percentile bootstrap",

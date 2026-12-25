@@ -13,6 +13,7 @@ from torch import nn
 from scripts.profile_supplemental import count_conv_linear_macs
 from scripts.analyze_supplemental import (
     _load_predictions,
+    prediction_context_key,
     validate_identity_matrix,
     validate_profile_artifacts,
 )
@@ -50,9 +51,13 @@ def test_load_predictions_rejects_non_normalized_probabilities_and_empty_groups(
         _load_predictions(path)
 
 
-def test_identity_matrix_checks_all_windows_as_well_as_models():
+def test_identity_matrix_checks_all_waveform_contexts_and_one_rr_only_archive():
     models = ("multiscale_cnn", "multiscale_cnn_rr", "rr_only")
-    windows = (0.8, 3.0)
+    context = {
+        "models": models,
+        "windows_seconds": (0.8, 3.0),
+        "context_independent_models": ("rr_only",),
+    }
     base = {
         "y_true": np.asarray([0, 1]),
         "records": np.asarray([100, 100]),
@@ -60,13 +65,27 @@ def test_identity_matrix_checks_all_windows_as_well_as_models():
         "subject_groups": np.asarray(["subject_100", "subject_100"]),
     }
     refs = {
-        (model, window): {key: value.copy() for key, value in base.items()}
-        for model in models for window in windows
+        (model, context_key): {key: value.copy() for key, value in base.items()}
+        for model in ("multiscale_cnn", "multiscale_cnn_rr")
+        for context_key in ("0.8", "3")
     }
-    validate_identity_matrix(refs, models, windows)
-    refs[("rr_only", 3.0)]["samples"][0] = 11
+    refs[("rr_only", "context_independent")] = {
+        key: value.copy() for key, value in base.items()
+    }
+    validate_identity_matrix(refs, context)
+    refs[("rr_only", "context_independent")]["samples"][0] = 11
     with pytest.raises(ValueError, match="model or context"):
-        validate_identity_matrix(refs, models, windows)
+        validate_identity_matrix(refs, context)
+
+
+def test_rr_only_prediction_context_key_is_reused_not_retrained():
+    context = {
+        "context_independent_models": ("rr_only",),
+    }
+    assert prediction_context_key(context, "rr_only", 0.8) == "context_independent"
+    assert prediction_context_key(context, "rr_only", 12.0) == "context_independent"
+    assert prediction_context_key(context, "multiscale_cnn", 0.8) == "0.8"
+    assert prediction_context_key(context, "multiscale_cnn_rr", 12.0) == "12"
 
 
 def test_profile_artifacts_require_exact_revision_hash_and_all_cells(tmp_path):
@@ -79,14 +98,27 @@ def test_profile_artifacts_require_exact_revision_hash_and_all_cells(tmp_path):
         "seeds": (0, 1, 2, 3, 4),
         "models": ("multiscale_cnn", "multiscale_cnn_rr", "rr_only"),
         "windows_seconds": (0.8, 3.0),
+        "context_independent_models": ("rr_only",),
+        "context_independent_reference_window_seconds": 3.0,
+    }
+    contexts_by_model = {
+        model: (("context_independent",) if model == "rr_only" else ("0.8", "3"))
+        for model in context["models"]
     }
     rows = []
     for model in context["models"]:
-        for window in context["windows_seconds"]:
+        for context_key in contexts_by_model[model]:
+            reference_window = 3.0 if context_key == "context_independent" else float(context_key)
             for batch in (1, 32):
                 rows.append({
                     "model": model,
-                    "window_s": window,
+                    "window_s": context_key,
+                    "context_behavior": (
+                        "context_invariant"
+                        if context_key == "context_independent"
+                        else "context_dependent"
+                    ),
+                    "reference_window_s": reference_window,
                     "batch_size": batch,
                     "seed": 0,
                     "latency_ms_median": 1.5,
@@ -110,6 +142,7 @@ def test_profile_artifacts_require_exact_revision_hash_and_all_cells(tmp_path):
         "data_split": "validation",
         "seed": 0,
         "rows": len(rows),
+        "contexts_by_model": contexts_by_model,
         "csv_sha256": hashlib.sha256(csv_path.read_bytes()).hexdigest(),
         "mac_counter": "torch forward hooks on Conv1d and Linear modules",
         "mac_operator_scope": "Conv1d and Linear only.",
@@ -117,7 +150,7 @@ def test_profile_artifacts_require_exact_revision_hash_and_all_cells(tmp_path):
     }
     json_path.write_text(json.dumps(metadata), encoding="utf-8")
     result = validate_profile_artifacts(csv_path, json_path, context)
-    assert len(result) == 12
+    assert len(result) == 10
 
     metadata["csv_sha256"] = "wrong"
     json_path.write_text(json.dumps(metadata), encoding="utf-8")
