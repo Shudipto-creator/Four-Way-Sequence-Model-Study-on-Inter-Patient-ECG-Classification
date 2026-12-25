@@ -89,6 +89,36 @@ def test_dataset_rejects_incomplete_or_duplicate_rr_identity_coverage(tmp_path):
         )
 
 
+def test_dataset_requires_exact_identities_for_in_memory_rr_arrays(tmp_path):
+    index_path, frame, signal_dir = write_split(tmp_path)
+    positions = frame[["record", "sample"]].copy()
+    features = derive_rr_features(positions, positions, sampling_rate_hz=360)
+    identities = positions.to_numpy(dtype=np.int64)
+
+    with pytest.raises(ValueError, match="identities are required"):
+        MITBIHWindowDataset(
+            index_path, signal_dir, "train", 0.8, 360,
+            include_classes=("N", "Q", "V", "S"),
+            rr_features=features,
+        )
+
+    with pytest.raises(ValueError, match="exactly match dataset record and sample order"):
+        MITBIHWindowDataset(
+            index_path, signal_dir, "train", 0.8, 360,
+            include_classes=("N", "Q", "V", "S"),
+            rr_features=features,
+            rr_feature_identities=identities[::-1],
+        )
+
+    dataset = MITBIHWindowDataset(
+        index_path, signal_dir, "train", 0.8, 360,
+        include_classes=("N", "Q", "V", "S"),
+        rr_features=features,
+        rr_feature_identities=identities,
+    )
+    assert len(dataset) == len(identities)
+
+
 def test_primary_dataset_does_not_attach_rr_features_unless_explicitly_requested(tmp_path):
     index_path, _frame, signal_dir = write_split(tmp_path)
     dataset = MITBIHWindowDataset(

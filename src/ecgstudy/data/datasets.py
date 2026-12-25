@@ -20,6 +20,7 @@ class MITBIHWindowDataset(Dataset):
         include_classes: tuple[str, ...] | list[str] | None = None,
         rr_features: np.ndarray | None = None,
         rr_feature_csv: str | Path | None = None,
+        rr_feature_identities: np.ndarray | None = None,
     ):
         index_path = Path(index_csv)
         split_path = index_path.with_name(
@@ -66,6 +67,18 @@ class MITBIHWindowDataset(Dataset):
             )
         if rr_features is not None and rr_feature_csv is not None:
             raise ValueError("Provide RR features as an array or a CSV table, not both.")
+        if rr_features is not None and rr_feature_identities is None:
+            raise ValueError(
+                "RR feature identities are required whenever in memory RR arrays are supplied."
+            )
+        if rr_feature_identities is not None and rr_features is None:
+            raise ValueError(
+                "RR feature identities can only be supplied together with in memory RR arrays."
+            )
+        if rr_feature_csv is not None and rr_feature_identities is not None:
+            raise ValueError(
+                "Do not provide in memory RR identities when a keyed RR CSV table is used."
+            )
         self.rr_feature_path = Path(rr_feature_csv) if rr_feature_csv is not None else None
         self.rr_feature_dim = 0
         self._rr_features: np.ndarray | None = None
@@ -114,11 +127,27 @@ class MITBIHWindowDataset(Dataset):
             self._rr_features = np.ascontiguousarray(values)
         elif rr_features is not None:
             values = np.asarray(rr_features, dtype=np.float32)
-            if values.ndim != 2 or values.shape != (len(self.frame), len(RR_FEATURE_NAMES)):
+            identities = np.asarray(rr_feature_identities)
+            expected_identities = self.frame[["record", "sample"]].to_numpy(
+                dtype=np.int64, copy=True
+            )
+            if values.shape != (len(self.frame), len(RR_FEATURE_NAMES)):
                 raise ValueError(
                     "RR features must have one nine value row per filtered dataset example; "
                     f"received {values.shape} for {len(self.frame)} examples."
                 )
+            if identities.shape != expected_identities.shape or identities.dtype.kind not in "iu":
+                raise ValueError(
+                    "RR feature identities must be integer record and sample keys "
+                    "with one row per filtered dataset example."
+                )
+            identities = identities.astype(np.int64, copy=False)
+            if not np.array_equal(identities, expected_identities):
+                raise ValueError(
+                    "RR feature identities must exactly match dataset record and sample order."
+                )
+            if np.unique(identities, axis=0).shape[0] != len(identities):
+                raise ValueError("RR feature identities contain duplicate record and sample keys.")
             if not np.isfinite(values).all():
                 raise ValueError("RR features must be finite.")
             if not np.isin(values[:, -3:], (0.0, 1.0)).all():
