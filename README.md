@@ -30,13 +30,13 @@ Never mix rows from these protocols in one result table. The strict protocol is 
 
 - A fixed validation list is committed before training.
 - Patient identity and recording identity are checked separately.
-- Each synthetic recall sequence uses a KEY beat from one subject and N-only filler beats from a different subject. Filler annotations are distinct within each sequence, but may be reused across sequences. Probe confidence intervals use a dyadic patient node bootstrap, sharing each physical patient's multiplicity across KEY and filler roles.
+- Each synthetic recall sequence uses a KEY beat from one subject and N-only filler beats from a different subject. Filler annotations are distinct within each sequence, but may be reused across sequences. Paired probe comparisons use a crossed dyadic patient and training seed bootstrap, sharing each physical patient's multiplicity across KEY and filler roles and pairing the same resampled seeds across models.
 - Continuous records are filtered before beat windows are extracted.
 - The MLII lead is selected by signal name, not channel index.
 - Per-record normalization is explicit and documented as a limitation.
 - Test data never selects hyperparameters, thresholds, checkpoints, or early stopping.
 - The source index retains all five AAMI annotation groups. The primary MIT-BIH task is explicitly four-class N, S, V, F. Q is excluded from model fitting, validation selection, and primary test scoring because its independent support is inadequate after paced-record exclusions. The four-class result is never described as five-class AAMI performance.
-- Paired model comparisons verify exact target beat identity by record and sample position, then resample patient groups rather than individual beats. A crossed patient and training-seed bootstrap is reported as a sensitivity analysis.
+- Paired model comparisons verify exact target beat identity by record and sample position, then resample patient groups and matched training seeds rather than individual beats. H5(a) uses the crossed probe interval and the 0.05 accuracy tolerance reused from H4's pre registered probe tolerance. H5(c) uses the crossed MIT BIH interval and its separate 0.01 macro F1 margin.
 - Each run stores its protocol, seed, config fingerprint, parameter count, device, and code revision.
 - Unrun experiments are reported as **not run**. No placeholder score is presented as evidence.
 

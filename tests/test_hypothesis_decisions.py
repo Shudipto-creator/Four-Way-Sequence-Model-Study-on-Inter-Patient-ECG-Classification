@@ -314,7 +314,7 @@ def test_h5a_rejects_non_full_model_variants():
     status, _ = h5a_noninferiority_verdict(
         pd.DataFrame(rows), [0, 1, 2, 3, 4], EXPECTED_DISTANCES, margin=0.05
     )
-    assert status == "inconclusive"
+    assert status == "not_evaluated"
 
 
 

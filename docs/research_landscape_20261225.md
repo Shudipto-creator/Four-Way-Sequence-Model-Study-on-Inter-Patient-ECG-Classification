@@ -71,7 +71,7 @@ The original patient-cluster bootstrap averages fixed seeds and therefore condit
 
 ### 6. Multiplicity and decision rules
 
-Do not interpret an interval containing zero as proof of equivalence or non-inferiority. H5(a) is descriptive only: the proposed 0.05 absolute probe accuracy margin was retired because it had no task specific justification. H5(a) cannot produce an equivalence or non-inferiority verdict. H5(c) is a separate strict-subject MIT-BIH macro F1 comparison and retains the 0.01 margin stated in the original hypothesis. Its decision uses the paired crossed patient and training-seed interval and requires the full registered seed set; reduced seed tiers are inconclusive. The family of pairwise model comparisons and context contrasts still needs an explicit multiplicity plan before final results are inspected. Report exploratory contrasts as exploratory.
+Do not interpret an interval containing zero as proof of equivalence. H5(a) is now a non-inferiority comparison of full Hybrid against full Transformer at every registered probe distance. Its 0.05 absolute accuracy margin reuses the five percentage point tolerance already registered in H4 for the same synthetic probe accuracy endpoint. This extends H4's near distance tolerance to every distance and is a dated protocol amendment, not part of the original H4 distance scope. H5(a) uses crossed dyadic patient and training seed intervals, requires all six configured distances and the full registered seed set, and is confirmed only when every lower 95 percent confidence bound exceeds negative 0.05. H5(c) remains a separate strict subject MIT BIH macro F1 comparison with its 0.01 margin and crossed patient and seed interval. Reduced seed tiers are inconclusive for either non-inferiority claim. The broader family of pairwise model comparisons and context contrasts still needs an explicit multiplicity plan before final results are inspected. Report exploratory contrasts as exploratory.
 
 ### 7. Independent validation
 
@@ -91,7 +91,7 @@ Three-point log-log slopes over finite synthetic lengths are descriptive empiric
 2. Add a parameter and compute matched 1D CNN baseline. Add a carefully labelled rhythm-only control.
 3. Audit all window comparisons for identical target beat IDs and quantify edge padding and context availability.
 4. Replace or supplement the single validation-set learning-rate search with development-only grouped selection.
-5. Finalize the multiplicity plan before looking at test metrics. Keep H5(a) descriptive only. Treat H5(c) as a separate, pre-registered 0.01 macro F1 non-inferiority comparison.
+5. Finalize the multiplicity plan before looking at test metrics. Apply the H5(a) 0.05 absolute probe accuracy margin at every configured distance with crossed patient and seed inference. Treat H5(c) as a separate, pre registered 0.01 macro F1 non inferiority comparison.
 6. Implement and test independent INCART evaluation with a frozen mapping and no external-set tuning.
 7. Add patient-class support, calibration and failure analysis.
 8. Regenerate the Colab notebook from the exact locked source revision and verify its full test suite and run manifest.

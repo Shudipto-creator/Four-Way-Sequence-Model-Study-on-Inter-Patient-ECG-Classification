@@ -37,7 +37,7 @@ This audit is targeted, not a systematic review of every journal. No new trainin
 
 ### H5(a) interpretation
 
-The confidence interval issue is already corrected by protocol amendment A9. The 0.05 absolute accuracy margin introduced in A6 was retired because it had no task specific justification. H5(a) now reports the paired hybrid versus Transformer probe differences descriptively only. Its evaluator cannot return confirmed or non inferiority. The separately registered H5(c) 0.01 macro F1 margin remains a different endpoint and comparison. Amendment A11 requires its decision interval to come from the crossed patient and seed bootstrap, strict-subject protocol, and complete registered seed set.
+Amendments A9 and A14 correct H5(a). Its 0.05 absolute accuracy non inferiority margin reuses the five percentage point tolerance already registered in H4 for the same synthetic probe accuracy endpoint. H5(a) compares full Hybrid against full Transformer across all configured distances. It now uses crossed dyadic patient and training seed intervals, requires every configured distance and the full registered seed set, and confirms only when every lower confidence bound exceeds negative 0.05. This extends H4's near distance tolerance to every probe distance, and that extension is explicitly recorded as a dated protocol amendment. H5(c) remains a separate strict subject MIT BIH macro F1 comparison with its 0.01 margin. Amendment A11 requires its interval to use the crossed patient and seed bootstrap, strict subject protocol, and complete registered seed set.
 
 ### Hybrid ablation parameter accounting
 

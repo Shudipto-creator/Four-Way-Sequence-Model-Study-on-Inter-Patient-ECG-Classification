@@ -26,6 +26,8 @@ The benchmark evaluates four model families that represent distinct ways to proc
 
 ## 2. Research questions and registered hypotheses
 
+The hybrid hypotheses use separate endpoints and decision rules. H5(a) compares full Hybrid with full Transformer on synthetic probe accuracy at every registered distance. Its absolute non-inferiority margin is 0.05, reusing the five percentage point tolerance already registered for the same probe accuracy endpoint in H4. Confirmation requires every lower 95 percent confidence bound for Hybrid minus Transformer to exceed negative 0.05. The intervals cross patient nodes and matched training seeds. This is a benchmark tolerance, not a clinical threshold, and the extension of H4's near distance tolerance to every distance is recorded as a dated protocol amendment. H5(c) is a separate 12 second strict subject MIT BIH macro F1 comparison of full Hybrid against Mamba, with its original 0.01 analytical margin and the same crossed patient and seed inference. Neither margin establishes clinical equivalence.
+
 The project follows the hypotheses in docs/hypotheses.md. They were committed before model training and must not be rewritten after results are seen.
 
 - **RQ1, context:** How does macro F1 over N, S, V, and F change as the ECG window grows?
