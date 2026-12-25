@@ -26,6 +26,7 @@ SUPPLEMENTAL_MODEL_NAMES = (
 )
 SUPPLEMENTAL_WAVEFORM_MODELS = ("multiscale_cnn", "multiscale_cnn_rr")
 SUPPLEMENTAL_WINDOWS = (0.8, 3.0, 6.0, 12.0)
+SUPPLEMENTAL_SEEDS = (0, 1, 2, 3, 4)
 SUPPLEMENTAL_CONTEXT_KEYS = {
     "multiscale_cnn": tuple(format(float(value), "g") for value in SUPPLEMENTAL_WINDOWS),
     "multiscale_cnn_rr": tuple(format(float(value), "g") for value in SUPPLEMENTAL_WINDOWS),
@@ -469,8 +470,11 @@ def load_supplemental_context(
     if windows != SUPPLEMENTAL_WINDOWS:
         raise ValueError(f"Supplemental waveform context list must be {SUPPLEMENTAL_WINDOWS}.")
     seeds = tuple(int(value) for value in supplemental.get("seeds", ()))
-    if not seeds or len(seeds) != len(set(seeds)) or any(value < 0 for value in seeds):
-        raise ValueError("Supplemental seed list must be non empty, unique, and non negative.")
+    if seeds != SUPPLEMENTAL_SEEDS:
+        raise ValueError(
+            "Supplemental training seeds must exactly match the registered matrix "
+            f"{SUPPLEMENTAL_SEEDS}; the matrix runner and analysis use these fixed seed IDs."
+        )
     independent = tuple(str(value) for value in supplemental.get("context_independent_models", ()))
     if independent != ("rr_only",):
         raise ValueError("Only rr_only may be registered as context independent.")

@@ -299,3 +299,57 @@ def test_g5_rejects_context_map_that_would_break_g4_approval(tmp_path, monkeypat
         supplemental.validate_supplemental_g5_report(
             report, path, config, require_approved=False
         )
+
+
+
+def _write_supplemental_context_configs(tmp_path, seeds=(0, 1, 2, 3, 4)):
+    base_path = tmp_path / "base.yaml"
+    supplemental_path = tmp_path / "supplemental.yaml"
+    base = {
+        "protocol": "strict_subject",
+        "data": {"mitbih": {"primary_classes": ["N", "S", "V", "F"]}},
+        "paths": {
+            "results": str(tmp_path / "results"),
+            "processed_data": str(tmp_path / "processed"),
+        },
+    }
+    supplemental = {
+        "protocol": "strict_subject",
+        "models": list(MODEL_NAMES),
+        "windows_seconds": list(WINDOWS),
+        "context_independent_models": ["rr_only"],
+        "context_independent_reference_window_seconds": 3.0,
+        "seeds": list(seeds),
+        "learning_rate_grid": [0.001, 0.0005, 0.0002],
+        "learning_rate_selection_window_seconds": 3.0,
+        "learning_rate_selection_seed": 0,
+    }
+    base_path.write_text(yaml.safe_dump(base), encoding="utf-8")
+    supplemental_path.write_text(yaml.safe_dump(supplemental), encoding="utf-8")
+    return base_path, supplemental_path
+
+
+def test_supplemental_context_accepts_only_the_exact_matrix_seed_ids(tmp_path):
+    base_path, supplemental_path = _write_supplemental_context_configs(tmp_path)
+    context = supplemental.load_supplemental_context(
+        base_path, supplemental_path, require_g1=False, require_rr=False
+    )
+    assert context["seeds"] == (0, 1, 2, 3, 4)
+
+
+@pytest.mark.parametrize("seeds", [
+    (1, 2, 3, 4, 5),
+    (0, 1, 2, 3),
+    (0, 1, 2, 3, 4, 5),
+    (0, 1, 1, 3, 4),
+])
+def test_supplemental_context_rejects_seed_ids_not_supported_by_matrix_runner(
+    tmp_path, seeds
+):
+    base_path, supplemental_path = _write_supplemental_context_configs(
+        tmp_path, seeds=seeds
+    )
+    with pytest.raises(ValueError, match="exactly match the registered matrix"):
+        supplemental.load_supplemental_context(
+            base_path, supplemental_path, require_g1=False, require_rr=False
+        )
