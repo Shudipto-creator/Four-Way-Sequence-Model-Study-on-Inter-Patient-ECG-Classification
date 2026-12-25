@@ -1,4 +1,4 @@
-"""Analyze supplemental controls with exact beat alignment and crossed patient and seed intervals."""
+"""Analyze supplemental controls with exact beat identity and crossed patient and seed intervals."""
 from __future__ import annotations
 
 import argparse
@@ -10,177 +10,127 @@ import pandas as pd
 
 from ecgstudy.data.labels import AAMI_MACRO_CLASSES
 from ecgstudy.stats import cluster_seed_bootstrap_paired_macro_f1, verify_prediction_alignment
-from ecgstudy.supplemental import SUPPLEMENTAL_TIER_WINDOWS
-from ecgstudy.utils import get_git_commit, load_yaml, sha256_file, utc_timestamp, write_json_atomic
+from ecgstudy.supplemental import (
+    load_supplemental_context,
+    read_supplemental_gate,
+    supplemental_root,
+    validate_supplemental_learning_rate_payload,
+)
+from ecgstudy.utils import sha256_file, utc_timestamp, write_json_atomic
 
 
-PRIMARY_MODEL_NAMES = ("bilstm", "transformer", "mamba", "hybrid")
+PRIMARY_MODELS = ("bilstm", "transformer", "mamba", "hybrid")
+WAVEFORM_MODELS = ("multiscale_cnn", "multiscale_cnn_rr")
 
 
-def _primary_run_id(model_name: str, window: float, seed: int, protocol: str) -> str:
-    return f"mitbih_{model_name}_{window:g}s_seed{int(seed)}_{protocol}_full"
+def _primary_run_id(model, window, seed, protocol):
+    return f"mitbih_{model}_{window:g}s_seed{seed}_{protocol}_full"
 
 
-def _supplemental_run_id(model_name: str, window: float, seed: int, protocol: str) -> str:
-    return f"supp_mitbih_{model_name}_{window:g}s_seed{int(seed)}_{protocol}"
+def _supplemental_run_id(model, window, seed, protocol):
+    label = "context_independent" if model == "rr_only" else f"{window:g}s"
+    return f"supplemental_{model}_{label}_seed{seed}_{protocol}"
 
 
-def _load_npz(path: Path) -> dict:
+def _load_npz(path):
     if not path.is_file():
         raise FileNotFoundError(f"Prediction archive is missing: {path}")
+    required = {"y_true", "y_pred", "records", "samples", "subject_groups"}
     with np.load(path, allow_pickle=False) as archive:
-        required = {"y_true", "y_pred", "records", "samples", "subject_groups"}
         missing = required - set(archive.files)
         if missing:
-            raise ValueError(
-                f"Prediction archive {path} is missing fields: {sorted(missing)}."
-            )
-        output = {
-            key: np.asarray(archive[key])
-            for key in required
-        }
-    return output
+            raise ValueError(f"Prediction archive is missing fields: {sorted(missing)}")
+        return {key: np.asarray(archive[key]) for key in required}
 
 
-def _load_metadata(path: Path, expected_commit: str, expected_protocol: str) -> dict:
+def _read_metadata(path, context):
     if not path.is_file():
         raise FileNotFoundError(f"Run metadata is missing: {path}")
-    metadata = json.loads(path.read_text(encoding="utf-8"))
-    if metadata.get("git_commit") != expected_commit:
-        raise RuntimeError(
-            f"Run metadata {path} belongs to a different source revision."
-        )
-    if metadata.get("protocol") != expected_protocol:
-        raise RuntimeError(
-            f"Run metadata {path} belongs to protocol {metadata.get('protocol')!r}, "
-            f"expected {expected_protocol!r}."
-        )
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if data.get("git_commit") != context["git_commit"]:
+        raise RuntimeError(f"Run metadata belongs to a different source revision: {path}")
+    if data.get("protocol") != context["protocol"]:
+        raise RuntimeError(f"Run metadata has the wrong protocol: {path}")
     classes = tuple(
-        metadata.get("primary_classes")
-        or metadata.get("config", {}).get("data", {}).get("mitbih", {}).get("primary_classes", ())
+        data.get("primary_classes")
+        or data.get("config", {}).get("data", {}).get("mitbih", {}).get("primary_classes", ())
     )
-    if classes != AAMI_MACRO_CLASSES:
-        raise RuntimeError(
-            f"Run metadata {path} does not describe the registered N, S, V, F task."
-        )
-    return metadata
+    if classes != context["primary_classes"]:
+        raise RuntimeError(f"Run metadata has the wrong class order: {path}")
+    return data
 
 
-def _load_primary_run(
-    results_root: Path,
-    model_name: str,
-    window: float,
-    seed: int,
-    protocol: str,
-    expected_commit: str,
-    expected_config_sha256: str,
-) -> tuple[dict, str]:
-    run_id = _primary_run_id(model_name, window, seed, protocol)
-    metadata_path = results_root / "metadata" / f"{run_id}.json"
-    metadata = _load_metadata(metadata_path, expected_commit, protocol)
+def _load_primary(context, model, window, seed):
+    run_id = _primary_run_id(model, window, seed, context["protocol"])
+    root = Path(context["base_config"]["paths"]["results"])
+    metadata = _read_metadata(root / "metadata" / f"{run_id}.json", context)
     if metadata.get("run_id") != run_id:
-        raise RuntimeError(f"Primary run metadata identity does not match {run_id}.")
-    if metadata.get("base_config_sha256") != expected_config_sha256:
-        raise RuntimeError(f"Primary run {run_id} uses a different base configuration.")
-    predictions_path = results_root / "preds" / f"{run_id}.npz"
+        raise RuntimeError(f"Primary run metadata does not match {run_id}")
+    if metadata.get("base_config_sha256") != context["base_config_sha256"]:
+        raise RuntimeError(f"Primary run uses a different config: {run_id}")
+    if int(metadata.get("test_examples", -1)) <= 0:
+        raise RuntimeError(f"Primary run has no recorded test example count: {run_id}")
+    predictions_path = root / "preds" / f"{run_id}.npz"
     predictions = _load_npz(predictions_path)
-    if int(metadata.get("test_examples", -1)) != predictions["y_true"].size:
-        raise RuntimeError(f"Primary run {run_id} prediction archive is incomplete.")
-    capacity = metadata.get("selected_model_capacity", {})
-    parameters = int(capacity.get("trainable_parameters", -1))
-    if parameters < 1:
-        raise RuntimeError(f"Primary run {run_id} lacks its selected model parameter count.")
-    return predictions, sha256_file(predictions_path), parameters
+    if len(predictions["y_true"]) != int(metadata["test_examples"]):
+        raise RuntimeError(f"Primary prediction archive is incomplete: {run_id}")
+    params = int(metadata.get("selected_model_capacity", {}).get("trainable_parameters", -1))
+    if params < 1:
+        raise RuntimeError(f"Primary run has no selected model capacity: {run_id}")
+    return predictions, params, sha256_file(predictions_path), run_id
 
 
-def _load_supplemental_run(
-    results_root: Path,
-    model_name: str,
-    window: float,
-    seed: int,
-    protocol: str,
-    expected_commit: str,
-    expected_config_sha256: str,
-    expected_rr_sha256: str,
-    expected_g5_sha256: str,
-    expected_learning_rates_sha256: str,
-    expected_g1_sha256: str,
-) -> tuple[dict, str]:
-    run_id = _supplemental_run_id(model_name, window, seed, protocol)
-    run_directory = results_root / "supplemental" / "runs" / run_id
-    metadata_path = run_directory / "metadata.json"
-    metadata = _load_metadata(metadata_path, expected_commit, protocol)
-    if metadata.get("run_id") != run_id:
-        raise RuntimeError(f"Supplemental run metadata identity does not match {run_id}.")
-    if metadata.get("model") != model_name:
-        raise RuntimeError(f"Supplemental run {run_id} has the wrong model name.")
-    if int(metadata.get("seed", -1)) != int(seed):
-        raise RuntimeError(f"Supplemental run {run_id} has the wrong training seed.")
-    if not np.isclose(float(metadata.get("window_seconds", -1)), float(window)):
-        raise RuntimeError(f"Supplemental run {run_id} has the wrong reference window.")
-    if metadata.get("config_sha256") != expected_config_sha256:
-        raise RuntimeError(f"Supplemental run {run_id} uses a different base configuration.")
-    if metadata.get("rr_feature_metadata_sha256") != expected_rr_sha256:
-        raise RuntimeError(f"Supplemental run {run_id} uses different RR feature artifacts.")
-    if metadata.get("g5_report_sha256") != expected_g5_sha256:
-        raise RuntimeError(f"Supplemental run {run_id} uses stale G5 approval evidence.")
-    if metadata.get("learning_rates_sha256") != expected_learning_rates_sha256:
-        raise RuntimeError(f"Supplemental run {run_id} uses stale supplemental learning rates.")
-    if metadata.get("g1_approval_sha256") != expected_g1_sha256:
-        raise RuntimeError(f"Supplemental run {run_id} uses a different G1 data approval.")
-    if metadata.get("status") != "complete":
-        raise RuntimeError(f"Supplemental run {run_id} is not marked complete.")
-    predictions_path = run_directory / "predictions.npz"
+def _load_supplemental(context, model, window, seed, gate_hashes):
+    run_id = _supplemental_run_id(model, window, seed, context["protocol"])
+    run_dir = supplemental_root(context["base_config"]) / "runs" / run_id
+    metadata = _read_metadata(run_dir / "metadata.json", context)
+    context_key = "context_independent" if model == "rr_only" else format(float(window), "g")
+    expected = {
+        "run_id": run_id,
+        "model": model,
+        "context_key": context_key,
+        "seed": int(seed),
+        "window_seconds": float(window),
+        "base_config_sha256": context["base_config_sha256"],
+        "supplemental_config_sha256": context["supplemental_config_sha256"],
+        "rr_feature_metadata_sha256": context["rr_feature_metadata_sha256"],
+        "g1_approval_sha256": context["g1_approval_sha256"],
+        "g2_capacity_sha256": gate_hashes["G2_capacity"],
+        "g3_overfit_sha256": gate_hashes["G3_overfit"],
+        "g4_approval_sha256": gate_hashes["G4_approval"],
+        "g5_learning_rates_sha256": gate_hashes["G5_learning_rates"],
+        "status": "complete",
+    }
+    for key, value in expected.items():
+        if metadata.get(key) != value:
+            raise RuntimeError(f"Supplemental run {run_id} has stale or invalid {key} metadata")
+    predictions_path = run_dir / "predictions.npz"
     predictions = _load_npz(predictions_path)
-    if int(metadata.get("test_examples", -1)) != predictions["y_true"].size:
-        raise RuntimeError(f"Supplemental run {run_id} prediction archive is incomplete.")
-    if sha256_file(run_directory / "checkpoint.pt") != metadata.get("checkpoint_sha256"):
-        raise RuntimeError(f"Supplemental checkpoint for {run_id} is corrupt or stale.")
-    if sha256_file(predictions_path) != metadata.get("predictions_sha256"):
-        raise RuntimeError(f"Supplemental predictions for {run_id} are corrupt or stale.")
-    parameters = int(metadata.get("model_capacity", {}).get("trainable_parameters", -1))
-    if parameters < 1:
-        raise RuntimeError(f"Supplemental run {run_id} lacks its trainable parameter count.")
-    return predictions, sha256_file(predictions_path), parameters
+    if len(predictions["y_true"]) != int(metadata.get("test_examples", -1)):
+        raise RuntimeError(f"Supplemental predictions are incomplete: {run_id}")
+    for filename, field in (
+        ("checkpoint.pt", "checkpoint_sha256"),
+        ("history.csv", "history_sha256"),
+        ("predictions.npz", "predictions_sha256"),
+    ):
+        path = run_dir / filename
+        if not path.is_file() or sha256_file(path) != metadata.get(field):
+            raise RuntimeError(f"Supplemental artifact is missing or corrupt: {path}")
+    params = int(metadata.get("model_capacity", {}).get("trainable_parameters", -1))
+    if params < 1:
+        raise RuntimeError(f"Supplemental run has no model capacity metadata: {run_id}")
+    return predictions, params, sha256_file(predictions_path), run_id
 
 
-def _compare_seeded_runs(
-    predictions_a: dict[int, dict],
-    predictions_b: dict[int, dict],
-    expected_seeds: tuple[int, ...],
-    context: str,
-    n_resamples: int,
-    confidence: float,
-    bootstrap_seed: int,
-) -> dict:
+def _compare_seeded_runs(predictions_a, predictions_b, expected_seeds, context, n_resamples, confidence, bootstrap_seed):
     if tuple(sorted(predictions_a)) != expected_seeds:
-        raise ValueError(
-            f"Model A has an incomplete training seed set for {context}: "
-            f"{sorted(predictions_a)}, expected {list(expected_seeds)}."
-        )
+        raise ValueError(f"Model A has an incomplete training seed set for {context}")
     if tuple(sorted(predictions_b)) != expected_seeds:
-        raise ValueError(
-            f"Model B has an incomplete training seed set for {context}: "
-            f"{sorted(predictions_b)}, expected {list(expected_seeds)}."
-        )
+        raise ValueError(f"Model B has an incomplete training seed set for {context}")
     anchor = predictions_a[expected_seeds[0]]
     for seed in expected_seeds:
-        verify_prediction_alignment(
-            anchor,
-            predictions_a[seed],
-            context=f"{context}, model A, seed {seed}",
-        )
-        verify_prediction_alignment(
-            anchor,
-            predictions_b[seed],
-            context=f"{context}, model B, seed {seed}",
-        )
-        if not np.array_equal(
-            predictions_a[seed]["y_true"], predictions_b[seed]["y_true"]
-        ):
-            raise ValueError(
-                f"True labels differ between model A and model B at seed {seed}: {context}"
-            )
+        verify_prediction_alignment(anchor, predictions_a[seed], context=f"{context}, A seed {seed}")
+        verify_prediction_alignment(anchor, predictions_b[seed], context=f"{context}, B seed {seed}")
     result = cluster_seed_bootstrap_paired_macro_f1(
         anchor["y_true"],
         {seed: predictions_a[seed]["y_pred"] for seed in expected_seeds},
@@ -193,146 +143,91 @@ def _compare_seeded_runs(
     )
     result["seed_ids"] = ",".join(str(seed) for seed in expected_seeds)
     result["test_beats"] = int(anchor["y_true"].size)
-    result["test_patients"] = int(np.unique(anchor["subject_groups"]).size)
     return result
 
 
-def build_supplemental_comparisons(
-    config_path: str | Path,
-    tier: str,
-    n_resamples: int | None = None,
-    confidence: float = 0.95,
-    seed: int = 20261225,
-) -> tuple[pd.DataFrame, dict]:
-    config_path = Path(config_path)
-    config = load_yaml(config_path)
-    protocol = str(config.get("protocol", "strict_subject"))
-    if protocol != "strict_subject":
-        raise ValueError("The primary supplemental analysis requires strict_subject.")
-    expected_commit = get_git_commit()
-    config_hash = sha256_file(config_path)
-    results_root = Path(config["paths"]["results"])
-    rr_metadata_path = (
-        Path(config["paths"]["processed_data"])
-        / "rr_features"
-        / f"rr_feature_metadata_{protocol}.json"
+def analyze_supplemental(base_config_path, supplemental_config_path, n_resamples=None, confidence=0.95, seed=20261225):
+    context = load_supplemental_context(
+        base_config_path, supplemental_config_path, require_g1=True, require_rr=True
     )
-    if not rr_metadata_path.is_file():
-        raise FileNotFoundError("RR feature metadata is missing. Prepare RR features first.")
-    rr_metadata = json.loads(rr_metadata_path.read_text(encoding="utf-8"))
-    if rr_metadata.get("git_commit") != expected_commit:
-        raise RuntimeError("RR feature metadata belongs to a different source revision.")
-    if rr_metadata.get("config_sha256") != config_hash:
-        raise RuntimeError("RR feature metadata belongs to a different configuration.")
-    rr_hash = sha256_file(rr_metadata_path)
-    index_path = Path(config["paths"]["processed_data"]) / f"mitbih_index_{protocol}.csv"
-    from ecgstudy.experiment import validate_g1_data_approval
-    from ecgstudy.supplemental import (
-        load_supplemental_gates,
-        load_supplemental_learning_rates,
-        validate_rr_feature_artifacts,
+    seeds = tuple(context["seeds"])
+    if len(seeds) != 5:
+        raise RuntimeError("A16 requires all five registered training seeds.")
+    gate_names = ("G2_capacity", "G3_overfit", "G4_approval", "G5_learning_rates")
+    gates = {}
+    for name in gate_names:
+        expected = "PASS" if name in {"G2_capacity", "G3_overfit"} else (
+            "approved_after_measured_budget_review" if name == "G4_approval" else "validation_selected"
+        )
+        gates[name] = read_supplemental_gate(context, name, expected_status=expected)
+    validate_supplemental_learning_rate_payload(context, gates["G5_learning_rates"])
+    if gates["G5_learning_rates"].get("test_records_touched") is not False:
+        raise RuntimeError("Learning rate selection touched test records.")
+    gate_hashes = {
+        name: sha256_file(context["supplemental_root"] / "gates" / f"{name}.json")
+        for name in gate_names
+    }
+    n_resamples = int(
+        n_resamples if n_resamples is not None
+        else context["base_config"].get("evaluation", {}).get("bootstrap_resamples", 5000)
     )
-    validate_g1_data_approval(config_path, config, index_path)
-    rr_artifacts = validate_rr_feature_artifacts(config_path, config, index_path)
-    g5, _g5_path, g5_hash = load_supplemental_gates(
-        config_path, config, rr_artifacts, require_approved=True
-    )
-    tier = str(tier)
-    if g5.get("approved_tier") != tier:
-        raise RuntimeError("Requested analysis tier differs from approved G5 supplemental tier.")
-    _learning_rate_data, learning_rate_hash = load_supplemental_learning_rates(
-        Path("configs/supplemental_learning_rates.json"),
-        config_path,
-        rr_artifacts,
-    )
-    g1_path = Path(config["paths"]["results"]) / "gates" / "G1_data_approval.json"
-    g1_hash = sha256_file(g1_path)
-    if tier not in SUPPLEMENTAL_TIER_WINDOWS:
-        raise ValueError(f"Unknown supplemental tier {tier!r}.")
-    windows = tuple(SUPPLEMENTAL_TIER_WINDOWS[tier])
-    seeds = tuple(range(5 if tier == "A" else 3))
-    resamples = int(
-        n_resamples
-        if n_resamples is not None
-        else config.get("evaluation", {}).get("bootstrap_resamples", 2000)
-    )
-    if resamples < 1000:
-        raise ValueError("Supplemental crossed bootstrap needs at least 1,000 resamples.")
-    if not 0.0 < confidence < 1.0:
-        raise ValueError("confidence must be strictly between zero and one.")
+    if n_resamples < 1000 or not 0.0 < confidence < 1.0:
+        raise ValueError("Use at least 1,000 resamples and a valid confidence level.")
 
     rows = []
-    prediction_hashes: dict[str, str] = {}
+    prediction_hashes = {}
+    parameter_counts = {}
+    rr_only_cache = {}
+    counter = 0
 
-    parameter_counts: dict[str, dict[int, int]] = {}
-
-    def load_primary(model, window):
-        values = {}
-        parameter_counts[f"primary:{model}:{window:g}s"] = {}
+    def load_wave_model(model, window):
+        bundles, params = {}, {}
         for run_seed in seeds:
-            result, digest, parameter_count = _load_primary_run(
-                results_root, model, window, run_seed, protocol,
-                expected_commit, config_hash,
+            bundle, count, digest, run_id = _load_supplemental(
+                context, model, window, run_seed, gate_hashes
             )
-            values[run_seed] = result
-            parameter_counts[f"primary:{model}:{window:g}s"][run_seed] = parameter_count
-            prediction_hashes[_primary_run_id(model, window, run_seed, protocol)] = digest
-        return values
+            bundles[run_seed] = bundle
+            params[run_seed] = count
+            prediction_hashes[run_id] = digest
+        return bundles, params
 
-    def load_supplemental(model, window):
-        values = {}
-        parameter_counts[f"supplemental:{model}:{window:g}s"] = {}
+    def load_rr_only():
+        if rr_only_cache:
+            return rr_only_cache["predictions"], rr_only_cache["params"]
+        bundles, params = {}, {}
+        reference_window = context["context_independent_reference_window_seconds"]
         for run_seed in seeds:
-            result, digest, parameter_count = _load_supplemental_run(
-                results_root, model, window, run_seed, protocol,
-                expected_commit, config_hash, rr_hash,
-                g5_hash, learning_rate_hash, g1_hash,
+            bundle, count, digest, run_id = _load_supplemental(
+                context, "rr_only", reference_window, run_seed, gate_hashes
             )
-            values[run_seed] = result
-            parameter_counts[f"supplemental:{model}:{window:g}s"][run_seed] = parameter_count
-            prediction_hashes[_supplemental_run_id(model, window, run_seed, protocol)] = digest
-        return values
+            bundles[run_seed] = bundle
+            params[run_seed] = count
+            prediction_hashes[run_id] = digest
+        rr_only_cache["predictions"] = bundles
+        rr_only_cache["params"] = params
+        return bundles, params
 
-    def append_pair(
-        window,
-        comparison_name,
-        model_a_name,
-        model_b_name,
-        predictions_a,
-        predictions_b,
-        parameters_a,
-        parameters_b,
-        comparison_seed,
-    ):
-        parameter_values_a = set(parameters_a.values())
-        parameter_values_b = set(parameters_b.values())
-        if len(parameter_values_a) != 1 or len(parameter_values_b) != 1:
-            raise RuntimeError(
-                f"Model parameter counts change across seeds for {comparison_name} at {window:g}s."
-            )
-        parameter_count_a = int(next(iter(parameter_values_a)))
-        parameter_count_b = int(next(iter(parameter_values_b)))
+    def append_pair(window, model_a, model_b, pred_a, params_a, pred_b, params_b, label, rr_reused=False):
+        nonlocal counter
+        if len(set(params_a.values())) != 1 or len(set(params_b.values())) != 1:
+            raise RuntimeError(f"Parameter counts differ across seeds for {label}")
+        count_a = int(next(iter(params_a.values())))
+        count_b = int(next(iter(params_b.values())))
         result = _compare_seeded_runs(
-            predictions_a,
-            predictions_b,
-            seeds,
-            context=f"{comparison_name} at {window:g}s",
-            n_resamples=resamples,
-            confidence=confidence,
-            bootstrap_seed=comparison_seed,
+            pred_a, pred_b, seeds, label,
+            n_resamples, confidence, seed + counter,
         )
+        counter += 1
         rows.append({
-            "tier": tier,
-            "protocol": protocol,
             "window_s": float(window),
-            "comparison": comparison_name,
-            "model_a": model_a_name,
-            "model_b": model_b_name,
-            "params_a": parameter_count_a,
-            "params_b": parameter_count_b,
-            "parameter_ratio_b_to_a": float(parameter_count_b / parameter_count_a),
-            "estimate_a": result["estimate_a"],
-            "estimate_b": result["estimate_b"],
+            "comparison": label,
+            "model_a": model_a,
+            "model_b": model_b,
+            "params_a": count_a,
+            "params_b": count_b,
+            "parameter_ratio_b_to_a": float(count_b / count_a),
+            "estimate_a_macro_f1": result["estimate_a"],
+            "estimate_b_macro_f1": result["estimate_b"],
             "difference_a_minus_b": result["difference"],
             "ci_low": result["ci_low"],
             "ci_high": result["ci_high"],
@@ -342,111 +237,80 @@ def build_supplemental_comparisons(
             "n_seeds": result["n_seeds"],
             "n_patients": result["n_groups"],
             "n_test_beats": result["test_beats"],
-            "class_subject_support": json.dumps({
-                AAMI_MACRO_CLASSES[int(key)]: value
-                for key, value in result["class_subject_support"].items()
-            }, sort_keys=True),
-            "bootstrap_absent_class_fraction": json.dumps({
-                AAMI_MACRO_CLASSES[int(key)]: value
-                for key, value in result["bootstrap_absent_class_fraction"].items()
-            }, sort_keys=True),
+            "class_subject_support": json.dumps(result["class_subject_support"], sort_keys=True),
+            "bootstrap_absent_class_fraction": json.dumps(result["bootstrap_absent_class_fraction"], sort_keys=True),
             "n_resamples": result["n_resamples"],
             "inference_status": "exploratory_only",
-            "test_prediction_identity": "exactly aligned by record, sample, subject, and target",
+            "rr_only_archive_reused_across_contexts": bool(rr_reused),
         })
 
-    counter = 0
-    for window in windows:
-        cnn = load_supplemental("multiscale_cnn", window)
-        cnn_rr = load_supplemental("multiscale_cnn_rr", window)
-        for primary_model in PRIMARY_MODEL_NAMES:
-            primary = load_primary(primary_model, window)
+    rr_only, rr_params = load_rr_only()
+    for window in context["windows_seconds"]:
+        cnn, cnn_params = load_wave_model("multiscale_cnn", window)
+        cnn_rr, cnn_rr_params = load_wave_model("multiscale_cnn_rr", window)
+        for primary in PRIMARY_MODELS:
+            primary_predictions, primary_params = {}, {}
+            results_root = Path(context["base_config"]["paths"]["results"])
+            for run_seed in seeds:
+                bundle, count, digest, run_id = _load_primary(
+                    context, primary, window, run_seed
+                )
+                primary_predictions[run_seed] = bundle
+                primary_params[run_seed] = count
+                prediction_hashes[run_id] = digest
             append_pair(
-                window,
-                "primary_vs_multiscale_cnn",
-                primary_model,
-                "multiscale_cnn",
-                primary,
-                cnn,
-                parameter_counts[f"primary:{primary_model}:{window:g}s"],
-                parameter_counts[f"supplemental:multiscale_cnn:{window:g}s"],
-                seed + counter,
+                window, primary, "multiscale_cnn",
+                primary_predictions, primary_params, cnn, cnn_params,
+                f"{primary}_vs_multiscale_cnn",
             )
-            counter += 1
         append_pair(
-            window,
+            window, "multiscale_cnn_rr", "multiscale_cnn",
+            cnn_rr, cnn_rr_params, cnn, cnn_params,
             "multiscale_cnn_rr_vs_multiscale_cnn",
-            "multiscale_cnn_rr",
-            "multiscale_cnn",
-            cnn_rr,
-            cnn,
-            parameter_counts[f"supplemental:multiscale_cnn_rr:{window:g}s"],
-            parameter_counts[f"supplemental:multiscale_cnn:{window:g}s"],
-            seed + counter,
         )
-        counter += 1
-
-    rr_only = load_supplemental("rr_only", 3.0)
-    cnn_3s = load_supplemental("multiscale_cnn", 3.0)
-    cnn_rr_3s = load_supplemental("multiscale_cnn_rr", 3.0)
-    append_pair(
-        3.0,
-        "rr_only_vs_multiscale_cnn",
-        "rr_only",
-        "multiscale_cnn",
-        rr_only,
-        cnn_3s,
-        parameter_counts["supplemental:rr_only:3s"],
-        parameter_counts["supplemental:multiscale_cnn:3s"],
-        seed + counter,
-    )
-    counter += 1
-    append_pair(
-        3.0,
-        "rr_only_vs_multiscale_cnn_rr",
-        "rr_only",
-        "multiscale_cnn_rr",
-        rr_only,
-        cnn_rr_3s,
-        parameter_counts["supplemental:rr_only:3s"],
-        parameter_counts["supplemental:multiscale_cnn_rr:3s"],
-        seed + counter,
-    )
+        append_pair(
+            window, "rr_only", "multiscale_cnn",
+            rr_only, rr_params, cnn, cnn_params,
+            "rr_only_vs_multiscale_cnn",
+            rr_reused=True,
+        )
+        append_pair(
+            window, "rr_only", "multiscale_cnn_rr",
+            rr_only, rr_params, cnn_rr, cnn_rr_params,
+            "rr_only_vs_multiscale_cnn_rr",
+            rr_reused=True,
+        )
 
     frame = pd.DataFrame(rows)
     summary = {
         "status": "exploratory_supplemental_results",
+        "git_commit": context["git_commit"],
         "created_at_utc": utc_timestamp(),
-        "git_commit": expected_commit,
-        "config_sha256": config_hash,
-        "rr_feature_metadata_sha256": rr_hash,
-        "protocol": protocol,
-        "tier": tier,
-        "windows_seconds": list(windows),
-        "seed_ids": list(seeds),
-        "n_resamples": resamples,
-        "confidence": confidence,
-        "comparison_count": int(len(frame)),
-        "comparisons_are_confirmatory": False,
-        "multiplicity_note": (
-            "These supplemental pairwise intervals are exploratory. They are not used to "
-            "claim confirmatory superiority or non inferiority. The study wide multiplicity "
-            "plan remains separate."
-        ),
-        "rr_feature_interpretation": (
-            "RR inputs use future annotation timing and are oracle, offline, and annotation assisted. "
-            "They are not deployable real time features."
-        ),
-        "prediction_sha256": prediction_hashes,
-        "parameter_counts_by_run_family": {
-            key: {str(seed_id): value for seed_id, value in mapping.items()}
-            for key, mapping in parameter_counts.items()
+        "base_config_sha256": context["base_config_sha256"],
+        "supplemental_config_sha256": context["supplemental_config_sha256"],
+        "rr_feature_metadata_sha256": context["rr_feature_metadata_sha256"],
+        "protocol": context["protocol"],
+        "models": list(context["models"]),
+        "contexts_by_model": {
+            name: list(__import__("ecgstudy.supplemental", fromlist=["supplemental_context_keys"]).supplemental_context_keys(context, name))
+            for name in context["models"]
         },
-        "parameter_matching_note": (
-            "The supplemental controls are not parameter matched to the primary models. "
-            "Parameter counts are reported for every comparison and should be considered "
-            "when interpreting performance differences."
-        ),
+        "windows_seconds": list(context["windows_seconds"]),
+        "seed_ids": list(seeds),
+        "n_resamples": n_resamples,
+        "confidence": confidence,
+        "comparison_count": len(frame),
+        "unique_fitted_conditions": 9,
+        "final_unique_run_count": 45,
+        "rr_only_fit_count": 5,
+        "rr_only_archives_reused_across_contexts": True,
+        "comparisons_are_confirmatory": False,
+        "parameter_matching_claim": False,
+        "parameter_matching_note": "Supplemental controls are not parameter matched to the primary sequence families; parameter counts are recorded for every comparison.",
+        "rr_interpretation": "Future annotation timing is an offline, annotation assisted oracle and not a deployable causal real time feature.",
+        "multiplicity_note": "Supplemental contrasts are exploratory and do not replace the study wide multiplicity plan.",
+        "gate_sha256": gate_hashes,
+        "prediction_sha256": prediction_hashes,
     }
     return frame, summary
 
@@ -454,36 +318,34 @@ def build_supplemental_comparisons(
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", default="configs/base.yaml")
-    parser.add_argument("--tier", choices=sorted(SUPPLEMENTAL_TIER_WINDOWS), required=True)
+    parser.add_argument("--supplemental-config", default="configs/supplemental.yaml")
     parser.add_argument("--resamples", type=int, default=None)
     parser.add_argument("--confidence", type=float, default=0.95)
     parser.add_argument("--seed", type=int, default=20261225)
     args = parser.parse_args()
-
-    results_root = Path(load_yaml(args.config)["paths"]["results"])
-    output_root = results_root / "supplemental"
-    output_root.mkdir(parents=True, exist_ok=True)
-    frame, summary = build_supplemental_comparisons(
-        args.config,
-        args.tier,
-        n_resamples=args.resamples,
-        confidence=args.confidence,
-        seed=args.seed,
+    context = load_supplemental_context(
+        args.config, args.supplemental_config, require_g1=True, require_rr=True
     )
-    table_path = output_root / "comparisons.csv"
-    temporary = table_path.with_suffix(".csv.tmp")
+    root = supplemental_root(context["base_config"])
+    root.mkdir(parents=True, exist_ok=True)
+    frame, summary = analyze_supplemental(
+        args.config, args.supplemental_config,
+        n_resamples=args.resamples, confidence=args.confidence, seed=args.seed,
+    )
+    table = root / "comparisons.csv"
+    temporary = table.with_suffix(".csv.tmp")
     frame.to_csv(temporary, index=False)
-    temporary.replace(table_path)
-    summary["comparison_table"] = str(table_path)
-    summary["comparison_table_sha256"] = sha256_file(table_path)
-    summary_path = output_root / "analysis_summary.json"
-    write_json_atomic(summary_path, summary)
+    temporary.replace(table)
+    summary["comparison_table"] = str(table)
+    summary["comparison_table_sha256"] = sha256_file(table)
+    write_json_atomic(root / "analysis_summary.json", summary)
     print(json.dumps({
         "status": summary["status"],
+        "unique_fitted_conditions": summary["unique_fitted_conditions"],
+        "final_unique_run_count": summary["final_unique_run_count"],
         "comparison_count": summary["comparison_count"],
-        "table": str(table_path),
-        "summary": str(summary_path),
         "confirmatory": False,
+        "table": str(table),
     }, indent=2))
 
 
