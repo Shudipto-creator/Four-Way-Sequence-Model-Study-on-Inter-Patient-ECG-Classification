@@ -9,7 +9,7 @@ import pandas as pd
 import torch
 from torch.utils.data import DataLoader, TensorDataset
 from ecgstudy.data.datasets import EpochCappedSampler, MITBIHWindowDataset
-from ecgstudy.data.labels import AAMI_CLASSES
+from ecgstudy.data.labels import AAMI_CLASSES, AAMI_MACRO_CLASSES
 from ecgstudy.data.splits import load_validation_records, resolve_mitbih_splits
 from ecgstudy.evaluate import evaluate_classifier, save_predictions
 from ecgstudy.models.factory import (
@@ -470,12 +470,13 @@ def run_mitbih_condition(
 def _synthetic_ecg(count: int, seed: int):
     rng = np.random.default_rng(seed)
     x = np.zeros((count, 1, 288), dtype=np.float32)
-    y = np.arange(count, dtype=np.int64) % 5
+    demo_classes = AAMI_MACRO_CLASSES
+    y = np.arange(count, dtype=np.int64) % len(demo_classes)
     t = np.arange(288, dtype=np.float32)
     for i, label in enumerate(y):
         baseline = 0.04 * np.sin(2 * np.pi * t / (45 + 3 * label))
-        amplitude = [1.0, 0.7, 1.35, 1.1, 0.5][label]
-        width = [3.5, 5.0, 2.4, 7.0, 4.0][label]
+        amplitude = [1.0, 0.7, 1.35, 1.1][label]
+        width = [3.5, 5.0, 2.4, 7.0][label]
         qrs = amplitude * np.exp(-0.5 * ((t - 144.0) / width) ** 2)
         p_wave = 0.12 * np.exp(-0.5 * ((t - 95.0) / 8.0) ** 2)
         twave = 0.2 * np.exp(-0.5 * ((t - 185.0) / 13.0) ** 2)
@@ -491,6 +492,8 @@ def run_demo(results_dir: str | Path = "results/demo", seed: int = 17) -> dict:
     result_root.mkdir(parents=True, exist_ok=True)
     train_x, train_y = _synthetic_ecg(100, seed)
     test_x, test_y = _synthetic_ecg(50, seed + 1)
+    if set(train_y.unique().tolist()) != set(range(len(AAMI_MACRO_CLASSES))):
+        raise RuntimeError("The synthetic demo must cover exactly the four primary classes.")
     # Each side is explicitly associated with two synthetic record IDs.
     train_meta = torch.arange(len(train_y)) % 2
     test_meta = torch.arange(len(test_y)) % 2 + 2
@@ -498,6 +501,7 @@ def run_demo(results_dir: str | Path = "results/demo", seed: int = 17) -> dict:
     test_loader = DataLoader(TensorDataset(test_x, test_y), batch_size=25, shuffle=False)
     small_cfg = {
         "model": {
+            "num_classes": len(AAMI_MACRO_CLASSES),
             "d_model": 32, "patch_size": 8, "dropout": 0.05,
             "lstm": {"layers": 1, "hidden_per_direction": 32},
             "transformer": {"layers": 1, "heads": 4, "ffn_multiplier": 2, "attention_backend": "sdpa"},
@@ -512,7 +516,10 @@ def run_demo(results_dir: str | Path = "results/demo", seed: int = 17) -> dict:
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     for name in ("bilstm", "transformer", "mamba", "hybrid"):
         set_seed(seed)
-        model = build_model(name, small_cfg, readout_mode="center_plus_global").to(device)
+        model = build_model(
+            name, small_cfg, num_classes=len(AAMI_MACRO_CLASSES),
+            readout_mode="center_plus_global",
+        ).to(device)
         optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3)
         started = time.perf_counter()
         for _ in range(2):
@@ -520,7 +527,13 @@ def run_demo(results_dir: str | Path = "results/demo", seed: int = 17) -> dict:
             for x, y in train_loader:
                 x, y = x.to(device), y.to(device)
                 optimizer.zero_grad(set_to_none=True)
-                loss = torch.nn.functional.cross_entropy(model(x), y)
+                logits = model(x)
+                if tuple(logits.shape) != (len(y), len(AAMI_MACRO_CLASSES)):
+                    raise RuntimeError(
+                        f"{name} demo model emitted {tuple(logits.shape)}, expected "
+                        f"({len(y)}, {len(AAMI_MACRO_CLASSES)})."
+                    )
+                loss = torch.nn.functional.cross_entropy(logits, y)
                 loss.backward()
                 torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
                 optimizer.step()
@@ -531,9 +544,14 @@ def run_demo(results_dir: str | Path = "results/demo", seed: int = 17) -> dict:
                 logits = model(x.to(device))
                 targets.append(y.numpy())
                 preds.append(logits.argmax(dim=-1).cpu().numpy())
-        metrics = multiclass_metrics(np.concatenate(targets), np.concatenate(preds))
+        metrics = multiclass_metrics(
+            np.concatenate(targets), np.concatenate(preds),
+            class_names=AAMI_MACRO_CLASSES,
+        )
         reports[name] = {
             "metrics": metrics, "parameters": count_parameters(model),
+            "num_classes": len(AAMI_MACRO_CLASSES),
+            "class_names": list(AAMI_MACRO_CLASSES),
             "training_seconds": time.perf_counter() - started,
             "synthetic_train_records": sorted(train_meta.unique().tolist()),
             "synthetic_test_records": sorted(test_meta.unique().tolist()),

@@ -44,3 +44,8 @@ Amendments A9 and A14 correct H5(a). Its 0.05 absolute accuracy non inferiority 
 Amendment A10 removes inactive Mamba, local attention, summary attention, projection, and gate modules from variants that do not compute with them. The local only and summary only projections are sized to their one active input. The tests require every remaining trainable parameter to receive a gradient in a forward and backward pass. The ablation report records full and ablation trainable parameter counts and the fraction removed.
 
 Because removing a component also changes model capacity, these ablations are component removal experiments, not parameter matched causal estimates. A capacity matched control would be a separate preregistered experiment. No training results were changed or created by this code amendment.
+
+
+### CI demo contract
+
+7. The CI synthetic demonstration previously exercised five labels while the MIT BIH research protocol had been amended to four classes. The demo now uses exactly N, S, V, F, builds four output logits, and tests the four by four confusion matrix. This remains a synthetic software smoke test, not evidence of predictive performance.

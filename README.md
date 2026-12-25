@@ -35,7 +35,7 @@ Never mix rows from these protocols in one result table. The strict protocol is 
 - The MLII lead is selected by signal name, not channel index.
 - Per-record normalization is explicit and documented as a limitation.
 - Test data never selects hyperparameters, thresholds, checkpoints, or early stopping.
-- The source index retains all five AAMI annotation groups. The primary MIT-BIH task is explicitly four-class N, S, V, F. Q is excluded from model fitting, validation selection, and primary test scoring because its independent support is inadequate after paced-record exclusions. The four-class result is never described as five-class AAMI performance.
+- The source index retains all five AAMI annotation groups. The primary MIT-BIH task is explicitly four-class N, S, V, F. The synthetic CI demo uses the same four labels and asserts the four-logit model head; it is a software smoke test, not an empirical result. Q is excluded from model fitting, validation selection, and primary test scoring because its independent support is inadequate after paced-record exclusions. The four-class result is never described as five-class AAMI performance.
 - Paired beat comparisons verify exact target beat identity by record and sample position. H1 and H2 use patient-cluster bootstrap intervals for seed-averaged predictions, so they condition on the registered training seeds. H5(a) uses crossed dyadic-patient and training-seed intervals for the synthetic probe. H5(c) uses crossed patient and training-seed intervals for the 12 second MIT-BIH comparison.
 - Each run stores its protocol, seed, config fingerprint, parameter count, device, and code revision.
 - Unrun experiments are reported as **not run**. No placeholder score is presented as evidence.
