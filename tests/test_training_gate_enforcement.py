@@ -100,3 +100,41 @@ def test_g4_rejects_test_set_access_during_compute_gate(tmp_path, monkeypatch):
     path.write_text(json.dumps(report))
     with pytest.raises(RuntimeError, match="must not inspect test records"):
         experiment.validate_training_gate_approvals(config_path, config, 0.8)
+
+
+def test_mitbih_test_loader_is_created_only_after_checkpoint_selection():
+    import ast
+    from pathlib import Path
+
+    source_path = Path(__file__).resolve().parents[1] / "src" / "ecgstudy" / "experiment.py"
+    module = ast.parse(source_path.read_text(encoding="utf-8"))
+    runner = next(
+        node for node in module.body
+        if isinstance(node, ast.FunctionDef) and node.name == "run_mitbih_condition"
+    )
+    test_dataset_stores = [
+        node.lineno for node in ast.walk(runner)
+        if isinstance(node, ast.Name)
+        and node.id == "test_ds"
+        and isinstance(node.ctx, ast.Store)
+    ]
+    test_dataset_loads = [
+        node.lineno for node in ast.walk(runner)
+        if isinstance(node, ast.Name)
+        and node.id == "test_ds"
+        and isinstance(node.ctx, ast.Load)
+    ]
+    assert len(test_dataset_stores) == 1
+    assert test_dataset_loads
+    assert min(test_dataset_stores) < min(test_dataset_loads)
+
+    test_loader_assignments = [
+        node for node in ast.walk(runner)
+        if isinstance(node, ast.Assign)
+        and any(
+            isinstance(target, ast.Name) and target.id == "test_loader"
+            for target in node.targets
+        )
+    ]
+    assert len(test_loader_assignments) == 1
+    assert test_loader_assignments[0].lineno > min(test_dataset_stores)

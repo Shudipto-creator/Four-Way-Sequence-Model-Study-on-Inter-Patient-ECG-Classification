@@ -304,7 +304,6 @@ def run_mitbih_condition(
         num_workers=int(train_cfg.get("num_workers", 0)), pin_memory=torch.cuda.is_available()
     )
     val_loader = DataLoader(val_ds, batch_size=batch_size, shuffle=False)
-    test_loader = DataLoader(test_ds, batch_size=batch_size, shuffle=False)
     epoch_normal_cap = int(data_cfg.get("epoch_cap_n", 20000))
     weighting = str(train_cfg.get("class_weighting", "inverse_frequency"))
     if weighting == "inverse_frequency":
