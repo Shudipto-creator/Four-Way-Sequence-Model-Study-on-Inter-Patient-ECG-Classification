@@ -266,6 +266,11 @@ def load_supplemental_gates(
         raise RuntimeError(
             "G5 timings were measured against different RR feature artifacts. Rerun G5."
         )
+    g1_path = results_root / "gates" / "G1_data_approval.json"
+    if not g1_path.is_file():
+        raise FileNotFoundError("Current G1 data approval is missing.")
+    if report.get("g1_approval_sha256") != sha256_file(g1_path):
+        raise RuntimeError("G5 timings were measured against a different G1 data approval.")
     return report, gate_path, sha256_file(gate_path)
 
 
