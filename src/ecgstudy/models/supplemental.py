@@ -29,6 +29,8 @@ class MultiScaleConvEncoder(nn.Module):
         super().__init__()
         if input_channels < 1 or d_model < 8 or patch_size < 1:
             raise ValueError("Invalid multi scale CNN input or width configuration.")
+        if d_model % 8:
+            raise ValueError("d_model must be divisible by eight for GroupNorm.")
         if branch_channels < 8 or branch_channels % 8:
             raise ValueError("branch_channels must be at least eight and divisible by eight.")
         if not kernels or any(kernel < 3 or kernel % 2 == 0 for kernel in kernels):

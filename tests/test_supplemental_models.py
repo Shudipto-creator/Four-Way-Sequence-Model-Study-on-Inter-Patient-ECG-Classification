@@ -74,5 +74,6 @@ def test_rr_only_prediction_is_invariant_to_waveform_samples(small_config):
 
 def test_rr_only_model_does_not_create_waveform_encoder(small_config):
     model = build_supplemental_model("rr_only", small_config)
-    assert not hasattr(model, "encoder") is False
+    assert hasattr(model, "encoder")
     assert not hasattr(model, "readout")
+    assert not hasattr(model, "waveform_encoder")
