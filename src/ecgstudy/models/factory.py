@@ -76,12 +76,21 @@ def build_model(
     model = ECGSequenceClassifier(stem, encoder, d_model, num_classes, dropout, mode)
     model.model_name = model_name
     model.mamba_impl = getattr(encoder, "mamba_impl", "not_applicable")
-    model.attn_impl = (
-        "naive" if "naive" in model_name.lower()
-        else "sdpa" if "transformer" in model_name.lower()
-        else "local+summary" if "hybrid" in model_name.lower()
-        else "not_applicable"
-    )
+    if "naive" in model_name.lower():
+        model.attn_impl = "naive"
+    elif "transformer" in model_name.lower():
+        model.attn_impl = "sdpa"
+    elif "hybrid" in model_name.lower():
+        model.attn_impl = {
+            "full": "local+summary",
+            "local_only": "local",
+            "summary_only": "summary",
+            "no_gate": "local+summary",
+            "mamba_only": "not_used",
+            "attention_only": "local+summary",
+        }[variant]
+    else:
+        model.attn_impl = "not_applicable"
     return model
 
 def count_parameters(model: nn.Module, trainable_only: bool = True) -> int:
