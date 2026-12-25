@@ -3,7 +3,22 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from scripts.approve_supplemental_compute import calculate_supplemental_upper_bounds
+import importlib.util
+from pathlib import Path
+
+_SCRIPT_PATH = (
+    Path(__file__).resolve().parents[1]
+    / "scripts"
+    / "approve_supplemental_compute.py"
+)
+_SPEC = importlib.util.spec_from_file_location(
+    "approve_supplemental_compute", _SCRIPT_PATH
+)
+if _SPEC is None or _SPEC.loader is None:
+    raise ImportError(f"Cannot load supplemental compute approval from {_SCRIPT_PATH}")
+_MODULE = importlib.util.module_from_spec(_SPEC)
+_SPEC.loader.exec_module(_MODULE)
+calculate_supplemental_upper_bounds = _MODULE.calculate_supplemental_upper_bounds
 
 
 def test_supplemental_compute_budget_counts_rr_only_once():

@@ -10,13 +10,28 @@ import pytest
 import torch
 from torch import nn
 
-from scripts.profile_supplemental import count_conv_linear_macs
-from scripts.analyze_supplemental import (
-    _load_predictions,
-    prediction_context_key,
-    validate_identity_matrix,
-    validate_profile_artifacts,
-)
+import importlib.util
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def _load_script(name: str):
+    path = ROOT / "scripts" / f"{name}.py"
+    spec = importlib.util.spec_from_file_location(name, path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"Cannot load script module from {path}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+_PROFILE = _load_script("profile_supplemental")
+_ANALYSIS = _load_script("analyze_supplemental")
+count_conv_linear_macs = _PROFILE.count_conv_linear_macs
+_load_predictions = _ANALYSIS._load_predictions
+prediction_context_key = _ANALYSIS.prediction_context_key
+validate_identity_matrix = _ANALYSIS.validate_identity_matrix
+validate_profile_artifacts = _ANALYSIS.validate_profile_artifacts
 
 
 def test_conv_linear_macs_count_known_layers_exactly():
