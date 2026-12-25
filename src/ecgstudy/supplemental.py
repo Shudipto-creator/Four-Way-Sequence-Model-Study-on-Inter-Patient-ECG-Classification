@@ -474,7 +474,7 @@ def validate_supplemental_learning_rate_payload(
         if rate != expected_rate:
             raise ValueError(
                 f"Supplemental selected learning rate for {name} does not follow the "
-                "highest validation macro F1 and lower rate tie break."
+                "highest validation macro F1 and lower learning rate tie break."
             )
         selected[name] = rate
     return selected
