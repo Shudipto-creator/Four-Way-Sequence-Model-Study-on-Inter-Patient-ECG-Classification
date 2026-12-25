@@ -48,3 +48,6 @@ Report each of (a) to (d) separately as confirmed, partly, or rejected.
 
 ## Amendments
 (date, what changed, why)
+
+
+- **A14, 25 December 2026:** H5(a) replaces the confidence-interval-contains-zero rule with one-sided non-inferiority of full Hybrid against full Transformer at every registered probe distance. The 0.05 accuracy-loss margin reuses the five percentage point tolerance registered in H4 for the same synthetic probe accuracy endpoint. This extends H4's near-distance scope to all registered distances and is explicitly recorded in docs/protocol_amendments.md. The decision uses crossed dyadic-patient and training-seed intervals, all six configured distances, all five registered seeds, 95 percent confidence, and at least 2,000 resamples. Confirmation requires every lower bound to exceed negative 0.05. A confidence interval containing zero is not sufficient by itself. This is a synthetic benchmark tolerance, not clinical equivalence.

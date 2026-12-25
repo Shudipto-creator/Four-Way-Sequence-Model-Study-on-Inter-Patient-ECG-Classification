@@ -35,7 +35,12 @@ def make_probe_fixture(tmp_path):
                 })
             np.save(signal_dir / f"{record:03d}.npy", signal)
     index = tmp_path / "index.csv"
-    pd.DataFrame(rows).to_csv(index, index=False)
+    frame = pd.DataFrame(rows)
+    frame.to_csv(index, index=False)
+    for split_name in ("train", "validation", "test"):
+        frame.loc[frame["split"] == split_name].reset_index(drop=True).to_csv(
+            index.with_name(f"index_{split_name}.csv"), index=False
+        )
     return index, signal_dir
 
 
@@ -85,6 +90,12 @@ def test_probe_evaluation_preserves_both_subject_sources(tmp_path):
     assert np.all(result["key_subject_groups"] != result["filler_subject_groups"])
     assert len(result["key_records"]) == 4
     assert len(result["key_samples"]) == 4
+    assert result["filler_records"].shape == (4, 2)
+    assert result["filler_samples"].shape == (4, 2)
+    for records, samples in zip(
+        result["filler_records"], result["filler_samples"], strict=True
+    ):
+        assert len(set(zip(records.tolist(), samples.tolist(), strict=True))) == 2
 
 
 def test_query_readout_covers_all_36_tokens_in_a_288_sample_marker():

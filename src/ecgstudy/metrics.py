@@ -13,12 +13,22 @@ def multiclass_metrics(
     y_pred = np.asarray(y_pred, dtype=np.int64)
     if y_true.shape != y_pred.shape or y_true.ndim != 1:
         raise ValueError("y_true and y_pred must be one-dimensional arrays of equal length")
+    class_names = tuple(class_names)
+    if not class_names or len(class_names) != len(set(class_names)):
+        raise ValueError("class_names must be a non-empty sequence of unique labels")
+    if np.any(y_true < 0) or np.any(y_true >= len(class_names)):
+        raise ValueError("y_true contains a class index outside class_names")
+    if np.any(y_pred < 0) or np.any(y_pred >= len(class_names)):
+        raise ValueError("y_pred contains a class index outside class_names")
     labels = np.arange(len(class_names))
     precision, recall, f1, support = precision_recall_fscore_support(
         y_true, y_pred, labels=labels, zero_division=0
     )
     macro_indices = [class_names.index(name) for name in AAMI_MACRO_CLASSES if name in class_names]
-    valid_five = len(class_names) >= 5 and support[class_names.index("Q")] >= q_minimum_support
+    valid_five = (
+        class_names == AAMI_CLASSES
+        and support[class_names.index("Q")] >= q_minimum_support
+    )
     return {
         "macro_f1_4": float(np.mean(f1[macro_indices])),
         "macro_f1_5": float(np.mean(f1[:5])) if valid_five else float("nan"),

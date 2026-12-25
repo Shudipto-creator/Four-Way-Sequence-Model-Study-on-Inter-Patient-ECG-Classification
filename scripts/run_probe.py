@@ -10,6 +10,10 @@ import torch
 from torch.utils.data import ConcatDataset, DataLoader
 
 from ecgstudy.data.probe import RecallProbeDataset
+from ecgstudy.experiment import (
+    validate_g1_data_approval,
+    validate_training_gate_approvals,
+)
 from ecgstudy.models.factory import build_model
 from ecgstudy.probe import evaluate_probe, bootstrap_accuracy_interval_multiway
 from ecgstudy.utils import (
@@ -26,16 +30,33 @@ from ecgstudy.utils import (
 )
 
 
-def existing_rows(path: Path, run_id: str) -> dict[int, dict]:
+def existing_rows(
+    path: Path, run_id: str, git_commit: str, config_hash: str
+) -> dict[int, dict]:
     if not path.is_file():
         return {}
+    found = {}
     with path.open("r", encoding="utf-8", newline="") as handle:
-        rows = csv.DictReader(handle)
-        return {
-            int(row["d_beats"]): row
-            for row in rows
-            if row.get("run_id") == run_id
-        }
+        for row in csv.DictReader(handle):
+            if row.get("run_id") != run_id:
+                continue
+            if row.get("git_commit") != git_commit or row.get("config_sha256") != config_hash:
+                raise RuntimeError(
+                    f"Probe ledger has stale provenance for {run_id}. "
+                    "Do not reuse the old result directory."
+                )
+            prediction_path = Path(row.get("predictions_file", ""))
+            if not prediction_path.is_file() or prediction_path.stat().st_size == 0:
+                raise RuntimeError(
+                    f"Probe ledger row has no prediction artifact: {prediction_path}"
+                )
+            distance = int(row["d_beats"])
+            if distance in found:
+                raise RuntimeError(
+                    f"Duplicate probe ledger rows for {run_id} at distance {distance}."
+                )
+            found[distance] = row
+    return found
 
 
 def main():
@@ -78,6 +99,13 @@ def main():
         raise ValueError("The registered recall probe requires the strict_subject patient split.")
 
     config_hash = sha256_file(args.config)
+    current_commit = get_git_commit()
+    index = Path(config["paths"]["processed_data"]) / f"mitbih_index_{protocol}.csv"
+    signals = Path(config["paths"]["processed_data"]) / "signals"
+    validate_g1_data_approval(args.config, config, index)
+    validate_training_gate_approvals(
+        args.config, config, 3.0, purpose="probe"
+    )
     model_config = dict(config)
     model_config["model"] = dict(config["model"])
     model_config["model"]["mamba"] = dict(config["model"]["mamba"])
@@ -119,12 +147,14 @@ def main():
     run_id = (
         f"probe_{args.model}_{args.variant}_train{distance_slug}_"
         f"ex{args.examples_per_key}_ep{args.epochs}_{effective_mamba_impl}_"
-        f"cfg{config_hash[:10]}_seed{args.seed}_{protocol}"
+        f"cfg{config_hash[:10]}_rev{current_commit[:8]}_seed{args.seed}_{protocol}"
     )
     results_root = Path(config["paths"]["results"])
     init_result_ledgers(results_root)
     ledger_path = results_root / "probe.csv"
-    previous_rows = existing_rows(ledger_path, run_id)
+    previous_rows = existing_rows(
+        ledger_path, run_id, current_commit, config_hash
+    )
     missing_distances = [
         distance for distance in args.test_distances
         if distance not in previous_rows
@@ -133,8 +163,6 @@ def main():
         print(f"All requested distances are already recorded for {run_id}.")
         return
 
-    index = Path(config["paths"]["processed_data"]) / f"mitbih_index_{protocol}.csv"
-    signals = Path(config["paths"]["processed_data"]) / "signals"
     datasets = {
         "train": {
             distance: RecallProbeDataset(
@@ -150,29 +178,17 @@ def main():
             )
             for distance in args.train_distances
         },
-        "test": {
-            distance: RecallProbeDataset(
-                index, signals, "test", distance,
-                args.examples_per_key, args.seed + 20000 + distance,
-            )
-            for distance in missing_distances
-        },
     }
 
     subject_sets = {
         split_name: set(next(iter(distance_map.values())).record_to_subject.values())
         for split_name, distance_map in datasets.items()
     }
-    for left, right in (
-        ("train", "validation"),
-        ("train", "test"),
-        ("validation", "test"),
-    ):
-        overlap = subject_sets[left] & subject_sets[right]
-        if overlap:
-            raise RuntimeError(
-                f"Probe patient leakage between {left} and {right}: {sorted(overlap)}"
-            )
+    overlap = subject_sets["train"] & subject_sets["validation"]
+    if overlap:
+        raise RuntimeError(
+            f"Probe patient leakage between train and validation: {sorted(overlap)}"
+        )
 
     train_set = ConcatDataset(list(datasets["train"].values()))
     val_set = ConcatDataset(list(datasets["validation"].values()))
@@ -187,11 +203,17 @@ def main():
     metadata_path = results_root / "metadata" / f"{run_id}.json"
     checkpoint_payload = None
     previous_metadata = None
+    if checkpoint_path.exists() != metadata_path.exists():
+        raise RuntimeError(
+            f"Incomplete probe checkpoint metadata pair for {run_id}. "
+            "Preserve the artifacts and inspect the interrupted run."
+        )
     if checkpoint_path.is_file() and metadata_path.is_file():
         import json
         previous_metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
         expected = {
             "run_id": run_id,
+            "git_commit": current_commit,
             "config_sha256": config_hash,
             "train_distances": list(args.train_distances),
             "examples_per_key": args.examples_per_key,
@@ -199,19 +221,44 @@ def main():
             "variant": args.variant,
             "mamba_impl": effective_mamba_impl,
         }
-        if all(previous_metadata.get(key) == value for key, value in expected.items()):
-            checkpoint_payload = torch.load(
-                checkpoint_path, map_location="cpu", weights_only=False
+        mismatched = [
+            key for key, value in expected.items()
+            if previous_metadata.get(key) != value
+        ]
+        if mismatched:
+            raise RuntimeError(
+                f"Probe checkpoint metadata is stale for {run_id}: {mismatched}. "
+                "Use a new run ID or preserve and inspect the existing artifacts."
             )
-            model.load_state_dict(checkpoint_payload["model_state_dict"])
-            print(
+        checkpoint_payload = torch.load(
+            checkpoint_path, map_location="cpu", weights_only=False
+        )
+        checkpoint_expected = {
+            "run_id": run_id,
+            "git_commit": current_commit,
+            "config_sha256": config_hash,
+            "train_distances": list(args.train_distances),
+            "seed": args.seed,
+            "variant": args.variant,
+            "mamba_impl": effective_mamba_impl,
+        }
+        checkpoint_mismatches = [
+            key for key, value in checkpoint_expected.items()
+            if checkpoint_payload.get(key) != value
+        ]
+        if checkpoint_mismatches or "model_state_dict" not in checkpoint_payload:
+            raise RuntimeError(
+                f"Probe checkpoint payload is invalid for {run_id}: {checkpoint_mismatches}."
+            )
+        model.load_state_dict(checkpoint_payload["model_state_dict"])
+        print(
                 f"Resuming test evaluation from the validated checkpoint "
                 f"{checkpoint_path.name}."
             )
 
     history = (
         previous_metadata.get("history", [])
-        if previous_metadata is not None else []
+        if checkpoint_payload is not None and previous_metadata is not None else []
     )
     if checkpoint_payload is None:
         optimizer = torch.optim.AdamW(
@@ -256,12 +303,14 @@ def main():
         model.load_state_dict(best_state)
         checkpoint_payload = {
             "run_id": run_id,
+            "git_commit": current_commit,
             "model_state_dict": best_state,
             "best_val_accuracy": best_score,
             "best_epoch": best_epoch,
             "train_distances": list(args.train_distances),
             "seed": args.seed,
             "config_sha256": config_hash,
+            "seed": args.seed,
             "variant": args.variant,
             "mamba_impl": effective_mamba_impl,
             "history": history,
@@ -272,6 +321,24 @@ def main():
         best_score = float(checkpoint_payload["best_val_accuracy"])
         best_epoch = int(checkpoint_payload["best_epoch"])
         model.load_state_dict(checkpoint_payload["model_state_dict"])
+
+    # Construct held out probe sequences only after the validation selected checkpoint is fixed.
+    datasets["test"] = {
+        distance: RecallProbeDataset(
+            index, signals, "test", distance,
+            args.examples_per_key, args.seed + 20000 + distance,
+        )
+        for distance in missing_distances
+    }
+    subject_sets["test"] = set(
+        next(iter(datasets["test"].values())).record_to_subject.values()
+    ) if datasets["test"] else set()
+    for split_name in ("train", "validation"):
+        overlap = subject_sets[split_name] & subject_sets["test"]
+        if overlap:
+            raise RuntimeError(
+                f"Probe patient leakage between {split_name} and test: {sorted(overlap)}"
+            )
 
     prediction_dir = results_root / "preds"
     prediction_dir.mkdir(parents=True, exist_ok=True)
@@ -299,6 +366,8 @@ def main():
             filler_subject_groups=result["filler_subject_groups"],
             key_records=result["key_records"],
             key_samples=result["key_samples"],
+            filler_records=result["filler_records"],
+            filler_samples=result["filler_samples"],
         )
         row = {
             "run_id": run_id,
@@ -321,7 +390,7 @@ def main():
             "config_sha256": config_hash,
             "predictions_file": str(prediction_path),
             "timestamp": utc_timestamp(),
-            "git_commit": get_git_commit(),
+            "git_commit": current_commit,
         }
         append_csv_row(ledger_path, row, PROBE_COLUMNS)
         new_rows.append(row)

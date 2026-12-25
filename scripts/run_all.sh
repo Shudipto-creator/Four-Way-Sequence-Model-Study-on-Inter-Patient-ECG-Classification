@@ -135,15 +135,20 @@ print("G4 approved tier, code revision, config, timing and GPU memory verified."
 PY
 
 
+python scripts/check_supplemental_gates.py --config "$CONFIG" --supplemental-config "configs/supplemental.yaml"
 python scripts/select_learning_rates.py --config "$CONFIG"
 
 for WINDOW in "${WINDOWS[@]}"; do
   for MODEL in bilstm transformer mamba hybrid; do
     for SEED in "${SEEDS[@]}"; do
       RUN_ID="mitbih_${MODEL}_${WINDOW}s_seed${SEED}_${PROTOCOL}_full"
-      if [[ -f "$RESULTS_ROOT/runs.csv" ]] && grep -Fq "$RUN_ID," "$RESULTS_ROOT/runs.csv"; then
-        echo "Skipping completed run $RUN_ID"
+      RESUME_STATUS="$(python scripts/check_run_resume.py --config "$CONFIG" --results "$RESULTS_ROOT" --run-id "$RUN_ID")"
+      if [[ "$RESUME_STATUS" == "complete" ]]; then
+        echo "Skipping verified completed run $RUN_ID"
         continue
+      elif [[ "$RESUME_STATUS" != "new" ]]; then
+        echo "Unexpected resume status for $RUN_ID: $RESUME_STATUS"
+        exit 2
       fi
       python scripts/run_experiment.py --config "$CONFIG" --model "$MODEL" --window "$WINDOW" --seed "$SEED"
     done
@@ -160,9 +165,13 @@ if [[ "$TIER" != "C" ]]; then
     for MODEL in bilstm transformer mamba hybrid; do
       for SEED in "${SEEDS[@]}"; do
         RUN_ID="ptbxl_${MODEL}_${RATE}hz_seed${SEED}"
-        if [[ -f "$RESULTS_ROOT/runs.csv" ]] && grep -Fq "$RUN_ID," "$RESULTS_ROOT/runs.csv"; then
-          echo "Skipping completed run $RUN_ID"
+        RESUME_STATUS="$(python scripts/check_run_resume.py --config "$CONFIG" --results "$RESULTS_ROOT" --run-id "$RUN_ID" --dataset "PTB-XL")"
+        if [[ "$RESUME_STATUS" == "complete" ]]; then
+          echo "Skipping verified completed PTB XL run $RUN_ID"
           continue
+        elif [[ "$RESUME_STATUS" != "new" ]]; then
+          echo "Unexpected PTB XL resume status for $RUN_ID: $RESUME_STATUS"
+          exit 2
         fi
         python scripts/run_ptbxl.py --config "$CONFIG" --model "$MODEL" --sampling-rate "$RATE" --seed "$SEED"
       done
@@ -200,10 +209,16 @@ fi
 if [[ "$TIER" != "C" ]]; then
   python scripts/run_registered_ablation_matrix.py --config "$CONFIG" --tier "$TIER" --seeds "${SEEDS[@]}"
 fi
+if [[ "$TIER" == "A" ]]; then
+  bash scripts/run_supplemental_matrix.sh "$CONFIG" "configs/supplemental.yaml"
+else
+  echo "Skipping supplemental comparisons for reduced tiers."
+  echo "The combined analysis requires the complete Tier A primary matrix with four windows and five seeds."
+fi
 python scripts/statistical_analysis.py --results "$RESULTS_ROOT"
 python scripts/analyze_ablations.py --results "$RESULTS_ROOT"
 python scripts/analyze_probe.py --results "$RESULTS_ROOT"
-python scripts/evaluate_hypotheses.py --results "$RESULTS_ROOT"
+python scripts/evaluate_hypotheses.py --config "$CONFIG" --results "$RESULTS_ROOT"
 python scripts/make_interpretability.py --config "$CONFIG" --results "$RESULTS_ROOT"
 python scripts/make_tables.py --results "$RESULTS_ROOT" --config "$CONFIG"
 python scripts/make_figures.py --results "$RESULTS_ROOT" --config "$CONFIG"

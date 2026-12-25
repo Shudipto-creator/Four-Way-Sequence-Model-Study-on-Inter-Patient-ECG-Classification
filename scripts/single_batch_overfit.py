@@ -19,17 +19,48 @@ from ecgstudy.utils import (
 )
 
 
+REGISTERED_MODELS = ("bilstm", "transformer", "mamba", "hybrid")
+
+
+def validate_g3_request(
+    models: list[str] | tuple[str, ...],
+    epochs: int,
+    samples: int,
+    num_classes: int,
+) -> None:
+    """Reject partial model gates and underspecified consecutive epoch checks."""
+    if len(models) != len(REGISTERED_MODELS) or set(models) != set(REGISTERED_MODELS):
+        raise ValueError(
+            "G3 must run exactly the four registered model families: "
+            + ", ".join(REGISTERED_MODELS)
+        )
+    if epochs < 3:
+        raise ValueError("G3 needs at least three epochs to check consecutive-epoch success.")
+    if samples != 64:
+        raise ValueError("The registered G3 engineering gate requires exactly 64 unique samples.")
+    if num_classes != 4:
+        raise ValueError("The registered MIT-BIH G3 gate requires four primary classes.")
+
+
 def balanced_subset(
     labels: np.ndarray, total_samples: int = 64, seed: int = 71,
+    num_classes: int = 4,
 ) -> tuple[list[int], dict[int, int]]:
-    """Select a nearly balanced fixed subset containing every AAMI class."""
+    """Select a nearly balanced subset without replacement from task classes only."""
     labels = np.asarray(labels, dtype=np.int64)
-    if total_samples < 5:
-        raise ValueError("The overfit subset must contain at least one example per AAMI class.")
-    base, remainder = divmod(total_samples, 5)
+    if labels.ndim != 1 or labels.size == 0:
+        raise ValueError("G3 labels must be a non-empty one-dimensional array.")
+    unexpected = set(np.unique(labels).tolist()) - set(range(num_classes))
+    if unexpected:
+        raise ValueError(
+            f"G3 labels contain classes outside the configured primary task: {sorted(unexpected)}"
+        )
+    if num_classes < 2 or total_samples < num_classes:
+        raise ValueError("The overfit subset must cover every configured task class.")
+    base, remainder = divmod(total_samples, num_classes)
     requested = {
         class_id: base + (1 if class_id < remainder else 0)
-        for class_id in range(5)
+        for class_id in range(num_classes)
     }
     rng = np.random.default_rng(seed)
     selected = []
@@ -56,6 +87,7 @@ def main():
     parser.add_argument("--epochs", type=int, default=100)
     parser.add_argument("--seed", type=int, default=71)
     args = parser.parse_args()
+    validate_g3_request(args.models, args.epochs, args.samples, 4)
 
     config = load_yaml(args.config)
     results_root = Path(config["paths"]["results"])
@@ -88,11 +120,40 @@ def main():
     processed = Path(config["paths"]["processed_data"])
     index_path = processed / f"mitbih_index_{protocol}.csv"
     signal_dir = processed / "signals"
+    primary_classes = tuple(data_cfg["primary_classes"])
+    if primary_classes != ("N", "S", "V", "F"):
+        raise ValueError("G3 requires the registered N/S/V/F primary task.")
+    manifest_path = processed / f"manifest_{protocol}.json"
+    if not manifest_path.is_file():
+        raise FileNotFoundError(f"G1 preprocessing manifest is missing: {manifest_path}")
+    if g1.get("protocol") != protocol:
+        raise RuntimeError("G1 approval uses a different split protocol.")
+    if tuple(g1.get("primary_classes", ())) != primary_classes:
+        raise RuntimeError("G1 approval uses a different primary class policy.")
+    if g1.get("index_sha256") != sha256_file(index_path):
+        raise RuntimeError("Processed index changed after G1 approval. Re-review G1.")
+    if g1.get("manifest_sha256") != sha256_file(manifest_path):
+        raise RuntimeError("Preprocessing manifest changed after G1 approval. Re-review G1.")
+    for split_name in ("train", "validation", "test"):
+        split_path = index_path.with_name(
+            f"{index_path.stem}_{split_name}{index_path.suffix}"
+        )
+        if (
+            not split_path.is_file()
+            or g1.get("split_index_sha256", {}).get(split_name) != sha256_file(split_path)
+        ):
+            raise RuntimeError(
+                f"G1 {split_name} split isolated index is missing or stale."
+            )
+    if set(g2.get("counts", {})) != set(REGISTERED_MODELS):
+        raise RuntimeError("G2 report does not contain all four registered model families.")
     full_dataset = MITBIHWindowDataset(
-        index_path, signal_dir, "train", args.window, int(data_cfg["sampling_rate"])
+        index_path, signal_dir, "train", args.window, int(data_cfg["sampling_rate"]),
+        include_classes=primary_classes,
     )
     indices, class_counts = balanced_subset(
-        full_dataset.labels, total_samples=args.samples, seed=args.seed
+        full_dataset.labels, total_samples=args.samples, seed=args.seed,
+        num_classes=len(primary_classes),
     )
     dataset = Subset(full_dataset, indices)
     loader = DataLoader(dataset, batch_size=len(dataset), shuffle=False)
@@ -114,14 +175,25 @@ def main():
         "seed": args.seed,
         "window_seconds": args.window,
         "sample_count": len(dataset),
-        "class_counts": class_counts,
+        "class_counts": {
+            class_name: int(class_counts[class_id])
+            for class_id, class_name in enumerate(primary_classes)
+        },
+        "primary_classes": list(primary_classes),
+        "sampling_policy": "balanced_primary_classes_without_replacement",
+        "available_primary_training_support": {
+            class_name: int(np.count_nonzero(full_dataset.labels == class_id))
+            for class_id, class_name in enumerate(primary_classes)
+        },
+        "source_annotation_support_from_g1": g1.get("beat_support_all_aami_annotations", {}).get("Q", {}),
+        "excluded_q_patient_support_from_g1": g1.get("independent_patient_support_by_class", {}).get("train", {}).get("Q", 0),
         "device": get_hardware_info(),
         "models": {},
     }
 
     for name in args.models:
         set_seed(args.seed)
-        model = build_model(name, config)
+        model = build_model(name, config, num_classes=len(primary_classes))
         if (
             name in {"mamba", "hybrid"}
             and model.mamba_impl == "fallback"

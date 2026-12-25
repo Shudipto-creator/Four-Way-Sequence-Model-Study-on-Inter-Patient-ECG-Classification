@@ -100,3 +100,35 @@ def test_explicit_bf16_is_rejected_on_turing(monkeypatch):
 
     with pytest.raises(RuntimeError, match="native BF16 support"):
         trainer._select_precision("bf16")
+
+
+
+class RRFeatureClassifier(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.linear = nn.Linear(9, 5)
+        self.seen_rr_shapes = []
+
+    def forward(self, x, center_sample=None, rr_features=None):
+        assert rr_features is not None
+        self.seen_rr_shapes.append(tuple(rr_features.shape))
+        return self.linear(rr_features)
+
+
+def test_trainer_passes_optional_rr_features_to_model():
+    torch.manual_seed(66)
+    x = torch.randn(8, 1, 32)
+    y = torch.tensor([0, 1, 2, 3, 4, 0, 1, 2], dtype=torch.long)
+    rr = torch.randn(8, 9)
+    records = torch.arange(8)
+    dataset = [
+        (x[index], y[index], {"rr_features": rr[index]})
+        for index in range(len(y))
+    ]
+    loader = DataLoader(dataset, batch_size=4, shuffle=False)
+    model = RRFeatureClassifier()
+    trainer = Trainer(model, learning_rate=1e-3, device="cpu", precision="fp32")
+    result = trainer.fit(loader, loader, epochs=1, patience=1)
+    assert result["epochs_run"] == 1
+    assert model.seen_rr_shapes
+    assert set(model.seen_rr_shapes) == {(4, 9)}

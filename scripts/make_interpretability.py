@@ -12,10 +12,10 @@ import torch
 
 from ecgstudy.data.datasets import MITBIHWindowDataset
 from ecgstudy.models.factory import build_model
-from ecgstudy.utils import load_yaml
+from ecgstudy.utils import load_yaml, validate_artifact_revision
 
 
-LABELS = ("N", "S", "V", "F", "Q")
+LABELS = ("N", "S", "V", "F")
 LABEL_TO_ID = {name: index for index, name in enumerate(LABELS)}
 
 
@@ -55,6 +55,7 @@ def load_selected_runs(results_root: Path, config: dict) -> dict[str, pd.Series]
     if not ledger.is_file():
         return {}
     runs = pd.read_csv(ledger)
+    validate_artifact_revision(runs, "interpretability run ledger")
     required = {
         "run_id", "dataset", "variant", "model", "window_s",
         "val_macro_f1", "seed",
@@ -101,7 +102,8 @@ def load_model_for_run(
     if metadata.get("config_sha256") != row.get("config_sha256"):
         raise ValueError(f"Run configuration fingerprint mismatch for {row['run_id']}")
     run_config["paths"] = config["paths"]
-    model = build_model(family, run_config)
+    primary_classes = tuple(run_config["data"]["mitbih"]["primary_classes"])
+    model = build_model(family, run_config, num_classes=len(primary_classes))
     payload = torch.load(checkpoint, map_location="cpu", weights_only=False)
     model.load_state_dict(payload["model_state_dict"])
     model.to(device).eval()
@@ -112,7 +114,8 @@ def load_model_for_run(
     )
     signal_dir = Path(run_config["paths"]["processed_data"]) / "signals"
     dataset = MITBIHWindowDataset(
-        index_path, signal_dir, "test", float(row["window_s"]), sampling_rate
+        index_path, signal_dir, "test", float(row["window_s"]), sampling_rate,
+        include_classes=primary_classes,
     )
     predictions_path = Path(config["paths"]["results"]) / "preds" / f"{row['run_id']}.npz"
     predictions = load_predictions(predictions_path)

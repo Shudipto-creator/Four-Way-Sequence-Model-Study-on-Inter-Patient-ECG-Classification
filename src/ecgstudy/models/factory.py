@@ -16,11 +16,15 @@ def _model_section(config: dict[str, Any] | None) -> dict[str, Any]:
 
 def build_model(
     name: str, config: dict[str, Any] | None = None,
-    input_channels: int = 1, num_classes: int = 5,
+    input_channels: int = 1, num_classes: int | None = None,
     readout_mode: str | None = None, variant: str = "full",
 ) -> ECGSequenceClassifier:
     """Build one model using a common patch stem, readout, and classification head."""
     cfg = _model_section(config)
+    if num_classes is None:
+        num_classes = int(cfg.get("num_classes", 5))
+    if num_classes < 1:
+        raise ValueError("num_classes must be positive")
     d_model = int(cfg.get("d_model", 128))
     patch = int(cfg.get("patch_size", cfg.get("patch", 8)))
     dropout = float(cfg.get("dropout", cfg.get("head_dropout", 0.1)))
@@ -72,12 +76,21 @@ def build_model(
     model = ECGSequenceClassifier(stem, encoder, d_model, num_classes, dropout, mode)
     model.model_name = model_name
     model.mamba_impl = getattr(encoder, "mamba_impl", "not_applicable")
-    model.attn_impl = (
-        "naive" if "naive" in model_name.lower()
-        else "sdpa" if "transformer" in model_name.lower()
-        else "local+summary" if "hybrid" in model_name.lower()
-        else "not_applicable"
-    )
+    if "naive" in model_name.lower():
+        model.attn_impl = "naive"
+    elif "transformer" in model_name.lower():
+        model.attn_impl = "sdpa"
+    elif "hybrid" in model_name.lower():
+        model.attn_impl = {
+            "full": "local+summary",
+            "local_only": "local",
+            "summary_only": "summary",
+            "no_gate": "local+summary",
+            "mamba_only": "not_used",
+            "attention_only": "local+summary",
+        }[variant]
+    else:
+        model.attn_impl = "not_applicable"
     return model
 
 def count_parameters(model: nn.Module, trainable_only: bool = True) -> int:
@@ -85,6 +98,43 @@ def count_parameters(model: nn.Module, trainable_only: bool = True) -> int:
         parameter.numel() for parameter in model.parameters()
         if not trainable_only or parameter.requires_grad
     )
+
+
+def model_capacity_report(model: nn.Module, variant: str | None = None) -> dict[str, Any]:
+    """Describe the exact instantiated model used by one recorded experiment."""
+    parameters = list(model.parameters())
+    trainable = [parameter for parameter in parameters if parameter.requires_grad]
+    encoder = getattr(model, "encoder", None)
+    encoder_variant = getattr(encoder, "variant", None)
+    active_components = None
+
+    blocks = getattr(encoder, "blocks", None)
+    if blocks is not None and len(blocks) > 0 and hasattr(blocks[0], "mamba"):
+        component_names = (
+            "mamba", "local", "summary", "attention_projection", "gate_projection",
+        )
+        active_components = {}
+        for name in component_names:
+            presence = [
+                getattr(block, name, None) is not None
+                for block in blocks
+            ]
+            if len(set(presence)) != 1:
+                raise RuntimeError(
+                    f"Hybrid blocks disagree about active component {name!r}."
+                )
+            active_components[name] = presence[0]
+
+    return {
+        "model_name": str(getattr(model, "model_name", type(model).__name__)),
+        "variant": str(variant if variant is not None else encoder_variant or "full"),
+        "trainable_parameters": int(sum(parameter.numel() for parameter in trainable)),
+        "registered_parameters": int(sum(parameter.numel() for parameter in parameters)),
+        "trainable_parameter_tensors": int(len(trainable)),
+        "registered_parameter_tensors": int(len(parameters)),
+        "active_components": active_components,
+    }
+
 
 def parameter_match_report(models: dict[str, nn.Module]) -> dict[str, Any]:
     counts = {name: count_parameters(model) for name, model in models.items()}

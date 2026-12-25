@@ -7,11 +7,13 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from ecgstudy.probe import verify_probe_sequence_alignment
 from ecgstudy.stats import (
     bootstrap_seed_averaged_accuracy_multiway,
-    cluster_bootstrap_seed_averaged_paired_accuracy_multiway,
 )
-from ecgstudy.utils import get_git_commit, utc_timestamp
+from ecgstudy.utils import (
+    get_git_commit, load_yaml, utc_timestamp, validate_artifact_revision,
+)
 
 
 def model_family(name: str) -> str:
@@ -34,7 +36,8 @@ def load_prediction(row: pd.Series) -> dict:
     with np.load(path, allow_pickle=False) as archive:
         required = {
             "y_true", "y_pred", "subject_groups", "key_subject_groups",
-            "filler_subject_groups", "key_records", "key_samples"
+            "filler_subject_groups", "key_records", "key_samples",
+            "filler_records", "filler_samples",
         }
         missing = required - set(archive.files)
         if missing:
@@ -42,21 +45,32 @@ def load_prediction(row: pd.Series) -> dict:
         return {name: archive[name].copy() for name in required}
 
 
-def verify_same_sequences(reference: dict, candidate: dict, context: str) -> None:
-    for field in (
-        "y_true", "subject_groups", "key_subject_groups",
-        "filler_subject_groups", "key_records", "key_samples",
-    ):
-        if not np.array_equal(reference[field], candidate[field]):
-            raise ValueError(f"Probe sequences are not aligned for {context}: {field}")
-
-
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--results", default="results")
-    parser.add_argument("--resamples", type=int, default=2000)
+    parser.add_argument("--config", default="configs/base.yaml")
+    parser.add_argument("--resamples", type=int, default=None)
     parser.add_argument("--seed", type=int, default=20261216)
     args = parser.parse_args()
+
+    config = load_yaml(args.config)
+    evaluation = config["evaluation"]
+    confirmatory_resamples = int(evaluation["confirmatory_bootstrap_resamples"])
+    confirmatory_confidence = float(evaluation["confirmatory_confidence_level"])
+    expected_confidence = 1.0 - (
+        float(evaluation["confirmatory_familywise_alpha"])
+        / len(evaluation["confirmatory_hypothesis_families"])
+    )
+    if not np.isclose(confirmatory_confidence, expected_confidence, rtol=0.0, atol=1e-12):
+        raise ValueError("Confirmatory confidence level does not match the registered familywise alpha.")
+    if args.resamples is not None and args.resamples < confirmatory_resamples:
+        raise ValueError(
+            f"Confirmatory probe analysis requires at least {confirmatory_resamples} resamples."
+        )
+    resamples = max(
+        confirmatory_resamples,
+        int(args.resamples) if args.resamples is not None else confirmatory_resamples,
+    )
 
     root = Path(args.results)
     ledger_path = root / "probe.csv"
@@ -66,7 +80,7 @@ def main():
     ledger = pd.read_csv(ledger_path)
     required = {
         "run_id", "model", "variant", "protocol", "d_beats", "seed",
-        "predictions_file", "config_sha256",
+        "predictions_file", "config_sha256", "git_commit",
     }
     missing = required - set(ledger.columns)
     if missing:
@@ -76,6 +90,12 @@ def main():
         return
 
     ledger = ledger.copy()
+    validate_artifact_revision(ledger, "recall probe ledger")
+    config_hashes = set(ledger["config_sha256"].dropna().astype(str))
+    if len(config_hashes) != 1:
+        raise RuntimeError(
+            f"Recall probe results mix configuration hashes: {sorted(config_hashes)}."
+        )
     ledger["model_family"] = ledger["model"].map(model_family)
     cache = {}
     for _, row in ledger.iterrows():
@@ -124,24 +144,24 @@ def main():
             for run_seed in matched:
                 output_a = cache[(protocol, int(distance), run_seed, family_a, variant_a)]
                 output_b = cache[(protocol, int(distance), run_seed, family_b, variant_b)]
-                verify_same_sequences(
+                verify_probe_sequence_alignment(
                     anchor, output_a,
                     f"{protocol}, distance={distance}, {family_a}/{variant_a}, seed={run_seed}",
                 )
-                verify_same_sequences(
+                verify_probe_sequence_alignment(
                     anchor, output_b,
                     f"{protocol}, distance={distance}, {family_b}/{variant_b}, seed={run_seed}",
                 )
                 predictions_a[run_seed] = output_a["y_pred"].astype(np.int64)
                 predictions_b[run_seed] = output_b["y_pred"].astype(np.int64)
-            result = cluster_bootstrap_seed_averaged_paired_accuracy_multiway(
+            result = cluster_seed_bootstrap_paired_accuracy_multiway(
                 anchor["y_true"].astype(np.int64),
                 predictions_a,
                 predictions_b,
                 anchor["key_subject_groups"].astype(str),
                 anchor["filler_subject_groups"].astype(str),
-                n_resamples=args.resamples,
-                confidence=0.95,
+                n_resamples=resamples,
+                confidence=confirmatory_confidence,
                 seed=args.seed + int(distance)
                 + sum(ord(char) for char in label),
             )
@@ -183,7 +203,7 @@ def main():
             current = cache[
                 (str(protocol), int(distance), run_seed, str(model_family_name), str(variant))
             ]
-            verify_same_sequences(
+            verify_probe_sequence_alignment(
                 anchor_prediction, current,
                 f"{protocol}, distance={distance}, {model_family_name}/{variant}, seed={run_seed}",
             )
@@ -193,8 +213,8 @@ def main():
             predictions,
             anchor_prediction["key_subject_groups"].astype(str),
             anchor_prediction["filler_subject_groups"].astype(str),
-            n_resamples=args.resamples,
-            confidence=0.95,
+            n_resamples=resamples,
+            confidence=confirmatory_confidence,
             seed=args.seed + int(distance)
             + sum(ord(char) for char in str(model_family_name) + str(variant)),
         )
@@ -225,9 +245,9 @@ def main():
     )
     print(
         f"Saved {len(frame)} paired sequence comparisons. "
-        "Each interval uses a dyadic patient node bootstrap. Shared patient multiplicities "
-        "are applied across KEY and filler roles, with paired weights for both models "
-        "and all matched seeds."
+        "Each pairwise interval uses a crossed dyadic patient and training-seed bootstrap. "
+        "Shared patient multiplicities are applied across KEY and filler roles, and the "
+        "same resampled seed IDs are used for both models."
     )
 
 

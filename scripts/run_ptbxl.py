@@ -62,7 +62,7 @@ def main():
     threshold = float(config["data"]["ptbxl"].get("likelihood_threshold", 0.0))
     datasets = {
         split: PTBXLDataset(args.data_root, split, args.sampling_rate, threshold)
-        for split in ("train", "validation", "test")
+        for split in ("train", "validation")
     }
     train_cfg = config["training"]
     batch_size = int(train_cfg.get("micro_batch_size", 32))
@@ -110,8 +110,16 @@ def main():
         int(train_cfg["early_stopping_patience"]),
         checkpoint,
     )
+    # The held out fold is opened only after validation has selected the checkpoint.
+    test_dataset = PTBXLDataset(
+        args.data_root, "test", args.sampling_rate, threshold
+    )
+    test_loader = DataLoader(
+        test_dataset, batch_size=batch_size, shuffle=False,
+        num_workers=int(train_cfg.get("num_workers", 0)), pin_memory=False,
+    )
     test_metrics, y_true, probabilities = trainer.evaluate(
-        loaders["test"], fit["thresholds"]
+        test_loader, fit["thresholds"]
     )
 
     result_root = Path(config["paths"]["results"])
@@ -128,7 +136,7 @@ def main():
         y_true=y_true,
         probabilities=probabilities,
         thresholds=fit["thresholds"],
-        ecg_ids=datasets["test"].ecg_ids,
+        ecg_ids=test_dataset.ecg_ids,
     )
     history_path = history_dir / f"{run_id}.csv"
     import pandas as pd
@@ -151,7 +159,7 @@ def main():
         },
         "train_ecg_ids": datasets["train"].ecg_ids.tolist(),
         "validation_ecg_ids": datasets["validation"].ecg_ids.tolist(),
-        "test_ecg_ids": datasets["test"].ecg_ids.tolist(),
+        "test_ecg_ids": test_dataset.ecg_ids.tolist(),
         "training": {**fit, "thresholds": fit["thresholds"].tolist()},
         "hardware": hardware,
         "checkpoint": str(checkpoint),

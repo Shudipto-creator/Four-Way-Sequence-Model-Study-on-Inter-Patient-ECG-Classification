@@ -11,7 +11,7 @@ import pandas as pd
 from sklearn.metrics import confusion_matrix
 
 from ecgstudy.data.windows import extract_centered_window
-from ecgstudy.utils import load_yaml
+from ecgstudy.utils import load_yaml, validate_artifact_revision
 
 
 def save_figure(fig, output: Path, name: str):
@@ -539,6 +539,7 @@ def main():
 
     runs_path = root / "runs.csv"
     runs = pd.read_csv(runs_path) if runs_path.exists() else pd.DataFrame()
+    validate_artifact_revision(runs, "figure run ledger")
     if not runs.empty:
         plot_training_curves(runs, root, output)
         plot_mitbih_context(runs, output)
@@ -553,6 +554,7 @@ def main():
     efficiency_path = root / "efficiency.csv"
     if efficiency_path.exists():
         efficiency = pd.read_csv(efficiency_path)
+        validate_artifact_revision(efficiency, "figure efficiency ledger")
         plot_efficiency(efficiency, output)
         plot_real_efficiency(root, sample_rate, output)
     else:
@@ -560,7 +562,9 @@ def main():
 
     probe_ci_path = root / "statistics" / "probe_accuracy_seed_averaged.csv"
     if probe_ci_path.exists():
-        plot_probe(pd.read_csv(probe_ci_path), output)
+        probe_ci = pd.read_csv(probe_ci_path)
+        validate_artifact_revision(probe_ci, "figure probe statistics")
+        plot_probe(probe_ci, output)
     else:
         print("F11 not generated: seed averaged probe confidence intervals are missing.")
 

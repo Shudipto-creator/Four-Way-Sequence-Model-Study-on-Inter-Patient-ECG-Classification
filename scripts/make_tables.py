@@ -10,7 +10,9 @@ import pandas as pd
 
 from ecgstudy.data.splits import load_validation_records, resolve_mitbih_splits
 from ecgstudy.models.factory import build_model, count_parameters
-from ecgstudy.utils import get_hardware_info, load_yaml
+from ecgstudy.utils import (
+    get_hardware_info, load_yaml, validate_artifact_revision,
+)
 
 
 def write_table(frame: pd.DataFrame, output: Path, name: str) -> None:
@@ -23,7 +25,9 @@ def write_table(frame: pd.DataFrame, output: Path, name: str) -> None:
 
 
 def read_csv(path: Path) -> pd.DataFrame:
-    return pd.read_csv(path) if path.is_file() else pd.DataFrame()
+    frame = pd.read_csv(path) if path.is_file() else pd.DataFrame()
+    validate_artifact_revision(frame, f"table input {path.name}")
+    return frame
 
 
 def table_datasets(config: dict, results: Path) -> pd.DataFrame:
@@ -188,9 +192,12 @@ def table_main_results(runs: pd.DataFrame, results_root: Path) -> pd.DataFrame:
     return grouped
 
 
-def table_class_metrics(runs: pd.DataFrame) -> pd.DataFrame:
+def table_class_metrics(
+    runs: pd.DataFrame,
+    primary_classes: tuple[str, ...] = ("N", "S", "V", "F"),
+) -> pd.DataFrame:
     metric_columns = [
-        name for label in ("N", "S", "V", "F", "Q")
+        name for label in primary_classes
         for name in (f"prec_{label}", f"rec_{label}", f"f1_{label}", f"support_{label}")
         if name in runs.columns
     ]
@@ -223,7 +230,10 @@ def main():
     write_table(table_hyperparameters(config, root), output, "T2_hyperparameters")
     write_table(table_parameter_counts(config, root), output, "T3_parameter_counts")
     write_table(table_main_results(runs, root), output, "T4_main_results")
-    write_table(table_class_metrics(runs), output, "T5_per_class_metrics")
+    write_table(
+        table_class_metrics(runs, tuple(config["data"]["mitbih"]["primary_classes"])),
+        output, "T5_per_class_metrics",
+    )
 
     paired_path = root / "statistics" / "paired_patient_bootstrap_seed_averaged.csv"
     write_table(read_csv(paired_path), output, "T6_paired_model_differences")
@@ -298,7 +308,7 @@ def main():
 
     hypothesis_path = root / "statistics" / "hypothesis_verdicts.csv"
     if hypothesis_path.is_file():
-        hypothesis_rows = pd.read_csv(hypothesis_path)
+        hypothesis_rows = read_csv(hypothesis_path)
     else:
         hypothesis_rows = pd.DataFrame([
             ("H1", "Context gain", "not_evaluated", "Requires matched window results and patient cluster intervals."),

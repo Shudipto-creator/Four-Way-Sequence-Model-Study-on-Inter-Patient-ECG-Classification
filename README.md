@@ -1,8 +1,10 @@
-# Four-Way Sequence Model Study on Inter-Patient ECG Classification
+# ECG Sequence Modeling Benchmark
 
-A reproducible research study comparing **BiLSTM, Transformer, Mamba, and a gated Mamba-attention hybrid** for ECG arrhythmia classification. It evaluates ECG context length, computational scaling, long-range recall, and a specific gated hybrid design under matched data and evaluation protocols.
+An open source benchmark for reproducibly comparing **BiLSTM, Transformer, Mamba, and hybrid sequence encoders** on inter-patient ECG beat classification. The benchmark studies how model family, waveform context, compute cost, and long-range recall interact under shared data splits, preprocessing, training controls, and patient-aware evaluation.
 
-> **Research integrity status (16 December 2026):** GitHub Actions passed on code revision `9de8e9bf`. The run installed the project, compiled all source and scripts, checked the experiment shell runner, passed all 75 tests, verified the four model parameter spread at 7.12 percent (within the registered 10 percent target), completed the synthetic demo, and smoke tested reporting with no empirical data. This does not validate the PhysioNet data pipeline or CUDA training. No MIT-BIH or PTB-XL training run has been completed in this environment. There are no empirical model scores or performance claims. Results must come from actual runs and be stored in the machine-readable ledgers.
+This repository is a benchmark and evaluation framework, not a claim of a novel sequence architecture. The gated Mamba and attention configuration is one candidate model in the comparison. Its building blocks have substantial prior overlap with published state space, local attention, global attention, and gated fusion methods.
+
+> **Research integrity status (25 December 2026):** The research audit is in the draft branch `research/validity-audit`, not merged to `main`. The primary four-class task, exact beat identity checks, crossed patient and seed inference, active-only hybrid ablations, supplemental CNN and RR controls, primary artifact hash validation, and Tier A preflight are implemented. GitHub Actions passed on source revision `1ca8a1850a4a1d8621a60f6f164c9b427f35ca702392fa248b1e6ebd3e44b6c4` with 310 tests, a 7.119 percent primary parameter spread, the four-class synthetic demo, and report generation smoke tests. These are software checks only. CI had no MIT-BIH data or empirical model runs, so it supports no performance claim. Old approvals and five-logit artifacts are invalid for this protocol. No final training has been launched. Keep this branch in draft until human data review and measured compute approval are completed.
 
 ## Research questions
 
@@ -11,7 +13,7 @@ A reproducible research study comparing **BiLSTM, Transformer, Mamba, and a gate
 3. How does exact recall change with key to query distance on a synthetic, non-clinical probe?
 4. Does the gated combination of bidirectional Mamba, local attention, and global summary attention offer a useful ECG trade-off?
 
-The proposed hybrid is a specific ECG experiment. The project does not claim that combining state-space models and attention is a new general model family.
+The benchmark does not claim novelty for combining state space models and attention. The hybrid is an evaluated configuration whose value must be demonstrated against the other architectures and controlled ablations.
 
 ## Important protocol correction: subject leakage in the conventional split
 
@@ -28,15 +30,21 @@ Never mix rows from these protocols in one result table. The strict protocol is 
 
 - A fixed validation list is committed before training.
 - Patient identity and recording identity are checked separately.
-- Each synthetic recall sequence uses a KEY beat from one subject and N-only filler beats from a different subject. Filler annotations are distinct within each sequence, but may be reused across sequences. Probe confidence intervals use a dyadic patient node bootstrap, sharing each physical patient's multiplicity across KEY and filler roles.
+- Each synthetic recall sequence uses a KEY beat from one subject and N-only filler beats from a different subject. Filler annotations are distinct within each sequence, but may be reused across sequences. Paired probe comparisons use a crossed dyadic patient and training seed bootstrap, sharing each physical patient's multiplicity across KEY and filler roles and pairing the same resampled seeds across models.
 - Continuous records are filtered before beat windows are extracted.
 - The MLII lead is selected by signal name, not channel index.
 - Per-record normalization is explicit and documented as a limitation.
 - Test data never selects hyperparameters, thresholds, checkpoints, or early stopping.
-- MIT-BIH primary metric is macro F1 over N, S, V, F. Q is reported separately and enters the five-class macro only when its support meets the registered threshold.
-- Paired model comparisons resample patient groups, not individual beats.
+- The source index retains all five AAMI annotation groups. The primary MIT-BIH task is explicitly four-class N, S, V, F. The synthetic CI demo uses the same four labels and asserts the four-logit model head; it is a software smoke test, not an empirical result. Q is excluded from model fitting, validation selection, and primary test scoring because its independent support is inadequate after paced-record exclusions. The four-class result is never described as five-class AAMI performance.
+- Paired beat comparisons verify exact target beat identity by record and sample position. H1 and H2 use patient-cluster bootstrap intervals for seed-averaged predictions, so they condition on the registered training seeds. H5(a) uses crossed dyadic-patient and training-seed intervals for the synthetic probe. H5(c) uses crossed patient and training-seed intervals for the 12 second MIT-BIH comparison.
 - Each run stores its protocol, seed, config fingerprint, parameter count, device, and code revision.
 - Unrun experiments are reported as **not run**. No placeholder score is presented as evidence.
+
+## Interpreting architecture ablations
+
+A component ablation removes the corresponding module from model construction. Parameter counts therefore describe the modules that exist and participate in the selected architecture, not dormant branches kept in memory. The analysis reports the full model parameter count, the ablation parameter count, and the relative reduction beside each performance contrast.
+
+These are component removal experiments, so parameter capacity changes with the ablation. Their contrasts must not be described as parameter matched causal effects. A capacity matched control is a separate experiment and must be designed and reported separately.
 
 ## Repository map
 
@@ -124,7 +132,7 @@ python scripts/make_figures.py --results results --config configs/base.yaml
 
 Tier A uses four context lengths and five seeds, with both PTB-XL resolutions. Tier B uses three context lengths and three seeds, with the 100 Hz PTB-XL condition. Tier C is a reduced MIT-BIH study with two context lengths and three seeds. Select the tier only after measured epoch time and memory use are entered in docs/decisions.md. Tier C is not equivalent to the complete registered study.
 
-The primary Colab entry point is [notebooks/run_on_colab.ipynb](notebooks/run_on_colab.ipynb), with an [Open in Google Colab link](https://colab.research.google.com/github/Shudipto-creator/Four-Way-Sequence-Model-Study-on-Inter-Patient-ECG-Classification/blob/main/notebooks/run_on_colab.ipynb). Run its cells manually in order. It pins the source revision, stores experiment data in Drive, verifies the real Mamba CUDA path, and keeps G1, G4 approval, and the full experiment launch disabled until you explicitly enable them. The separate [DeepSeek Harness setup guide](docs/colab_harness_setup.md) describes an optional local bridge and is not required to run the notebook.
+The primary Colab entry point is [notebooks/run_on_colab.ipynb](notebooks/run_on_colab.ipynb), with an [Open in Google Colab link for the audit branch](https://colab.research.google.com/github/Shudipto-creator/Four-Way-Sequence-Model-Study-on-Inter-Patient-ECG-Classification/blob/research/validity-audit/notebooks/run_on_colab.ipynb). Run its cells manually in order. It pins the source revision, stores experiment data in Drive, verifies the real Mamba CUDA path, and keeps G1, G4 approval, and the full experiment launch disabled until you explicitly enable them. The separate [DeepSeek Harness setup guide](docs/colab_harness_setup.md) describes an optional local bridge and is not required to run the notebook.
 
 ## Expected data
 
@@ -154,21 +162,52 @@ This is an offline research benchmark, not a medical device and not intended for
 
 See docs/references.bib and docs/literature_notes.md. References with unverified bibliographic details are marked as pending and should not be used in a final submission until checked.
 
+## Supplemental control workflow
+
+Run this separate gate sequence after the strict subject split has been reviewed and G1 has been approved. RR feature preparation requires the current G1 approval. Every later gate is bound to the current source revision, both configuration files, the data split, and RR artifacts. If any of those change, regenerate the affected gates.
+
+First prepare and test the annotation assisted RR features, then measure and approve the supplemental model conditions:
+
+```bash
+python scripts/prepare_rr_features.py --config configs/base.yaml
+python scripts/check_supplemental_capacity.py --config configs/base.yaml --supplemental-config configs/supplemental.yaml
+python scripts/single_batch_overfit_supplemental.py --config configs/base.yaml --supplemental-config configs/supplemental.yaml
+python scripts/measure_supplemental_baseline.py --config configs/base.yaml --supplemental-config configs/supplemental.yaml
+python scripts/approve_supplemental_compute.py --config configs/base.yaml --supplemental-config configs/supplemental.yaml --reason "Reviewed the measured GPU time and peak memory for all nine unique supplemental conditions."
+python scripts/select_supplemental_learning_rates.py --config configs/base.yaml --supplemental-config configs/supplemental.yaml
+python scripts/check_supplemental_gates.py --config configs/base.yaml --supplemental-config configs/supplemental.yaml
+```
+
+The gates are separate: G2 records actual model capacity, G3 checks balanced single batch overfit, G4 measures one training and validation epoch for every unique model and context and requires a separate budget approval, and G5 selects learning rates from the fixed validation set only. Do not run final supplemental training until every gate passes.
+
+Run the final supplemental matrix with:
+
+```bash
+bash scripts/run_supplemental_matrix.sh configs/base.yaml configs/supplemental.yaml
+```
+
+The matrix contains 40 waveform runs, two models across four contexts and five seeds, plus five RR only runs, one per seed. RR only receives no waveform and is fitted once at the three second reference. Its same predictions are reused in comparisons at all four waveform contexts. This gives 45 unique fitted runs, not 60. Before any supplemental fit, the runner verifies all 80 primary Tier A runs, their artifact hashes, and exact held out beat identities. The top level runner launches this combined matrix only for Tier A. Tier B and Tier C skip it because they do not contain all four windows and five seeds. The matrix writes to a separate supplemental result area and ledger. The comparisons are exploratory and do not change the primary hypotheses.
+
+RR features include future annotation timing. RR based results are offline, annotation assisted oracle controls, not causal or deployable real time models. The supplemental models are not parameter matched to the four primary models, so every comparison reports model capacity and no causal claim is made about architecture components.
+
 ## Current implementation status
 
 | Component | Status |
 |---|---|
-| Research specification and hypotheses | Retained and documented |
-| Split audit and protocol correction | Implemented, data validation pending |
-| MIT-BIH and PTB-XL loaders | Implemented, dataset validation pending |
-| Four model families and ablation paths | Implemented, parameter match test covered |
-| Training, evaluation, profiling, and reporting scripts | Implemented, CI smoke tests passed on revision 9de8e9bf |
-| Unit and synthetic integration tests | 75 passed on revision 9de8e9bf |
-| Single-batch overfit and GPU gates | Scripts added, not run |
-| Full MIT-BIH and PTB-XL experiments | Not run |
-| Empirical report results | Not available yet |
+| Primary four model implementation and registered hypotheses | Code and protocol checks implemented |
+| Strict subject data split and preprocessing | Implemented, current data approval must be regenerated on the frozen revision |
+| Paired beat identity and patient and seed inference | Implemented and tested |
+| Hybrid ablation capacity and metadata validation | Implemented and tested |
+| Supplemental multiscale CNN, waveform plus RR, and RR only controls | Separate gated code path implemented |
+| RR feature derivation and train only scaling | Implemented, feature artifacts not yet generated on the frozen revision |
+| RR only context handling | One context independent model per seed, predictions reused for waveform context comparisons |
+| Supplemental G2, G3, G4, approval, LR selection and run scripts | Implemented, gates and training not yet executed |
+| Current GitHub Actions run | 310 tests passed, parameter spread 7.119 percent, four class demo and report smoke tests passed |
+| Full MIT BIH and PTB XL experiments | Not run |
+| Empirical model scores | Not available |
 
-
+The CI checks validate the software and synthetic smoke path only. They do not validate model performance or publication readiness. The main and supplemental data gates, RR feature preparation, measured compute review, and learning rate selection must be completed on the frozen source revision before final training. No final training has been launched by this audit.
+ 
 ## Compute-budget gate
 
 After preprocessing, run the measured one-epoch baseline for all four models:
@@ -186,3 +225,6 @@ python scripts/approve_compute_tier.py --tier C --reason "Document the measured 
 ~~~
 
 The full orchestration command checks that the G4 approved tier matches its argument. It also reruns the parameter check and training-only overfit gate before launching the experiment matrix.
+
+
+- The draft research audit requires a multi-scale CNN, waveform plus RR, and annotation assisted RR only supplemental controls before final training. RR only is context independent because it receives no waveform. It is trained once per seed and paired against each waveform context using the same predictions, not counted as four independent context runs. The RR control is offline and uses reference beat locations, not a deployable QRS detector.
