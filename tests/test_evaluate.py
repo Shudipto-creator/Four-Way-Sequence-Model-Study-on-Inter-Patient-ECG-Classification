@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 import torch
 from torch import nn
-from torch.utils.data import DataLoader, Dataset
+from torch.utils.data import DataLoader, Dataset, SubsetRandomSampler
 
 from ecgstudy.evaluate import evaluate_classifier
 
@@ -95,3 +95,17 @@ def test_mitbih_evaluation_exports_complete_identity_arrays():
     np.testing.assert_array_equal(predictions["records"], np.asarray([100] * 4))
     np.testing.assert_array_equal(predictions["samples"], np.asarray([0, 100, 200, 300]))
     np.testing.assert_array_equal(predictions["subject_groups"], np.asarray(["patient_100"] * 4))
+
+
+
+def test_mitbih_evaluation_rejects_partial_test_sampler():
+    dataset = FourClassLogitDataset()
+    loader = DataLoader(
+        dataset,
+        batch_size=2,
+        sampler=SubsetRandomSampler([0, 1, 2]),
+    )
+    with pytest.raises(ValueError, match="partial test evaluation"):
+        evaluate_classifier(
+            IdentityClassifier(), loader, device="cpu", require_beat_identity=True
+        )

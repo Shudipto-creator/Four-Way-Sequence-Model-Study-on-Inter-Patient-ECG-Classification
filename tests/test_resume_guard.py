@@ -23,6 +23,7 @@ def make_completed_run(root, run_id="mitbih_bilstm_3s_seed0_strict_subject_full"
         "config_sha256": config_hash,
         "protocol": "strict_subject",
         "test_records": [100, 103],
+        "test_examples": 4,
         "checkpoint": str(checkpoint),
         "history": str(history),
     }
@@ -146,3 +147,26 @@ def test_empty_ledger_does_not_hide_orphaned_run_files(tmp_path):
         validate_completed_run(
             tmp_path, "empty_ledger_run", "abc123", "cfg123"
         )
+
+
+
+def test_truncated_prediction_archive_is_not_safe_to_resume(tmp_path):
+    run_id = make_completed_run(tmp_path)
+    archive = tmp_path / "preds" / f"{run_id}.npz"
+    with np.load(archive, allow_pickle=False) as data:
+        values = {key: data[key] for key in data.files}
+    for key in ("y_true", "y_pred", "probabilities", "records", "samples", "subject_groups"):
+        values[key] = values[key][:3]
+    np.savez_compressed(archive, **values)
+    with pytest.raises(RuntimeError, match="contains 3 beat rows, expected 4"):
+        validate_completed_run(tmp_path, run_id, "abc123", "cfg123")
+
+
+def test_resume_rejects_metadata_without_expected_test_count(tmp_path):
+    run_id = make_completed_run(tmp_path)
+    path = tmp_path / "metadata" / f"{run_id}.json"
+    metadata = json.loads(path.read_text(encoding="utf-8"))
+    metadata.pop("test_examples")
+    path.write_text(json.dumps(metadata), encoding="utf-8")
+    with pytest.raises(RuntimeError, match="expected test example count"):
+        validate_completed_run(tmp_path, run_id, "abc123", "cfg123")

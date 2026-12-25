@@ -161,6 +161,20 @@ def validate_completed_run(
     if y_true.ndim != 1 or y_true.size == 0:
         raise RuntimeError(f"Prediction targets are empty or not one-dimensional for {run_id}.")
     n = y_true.size
+    expected_examples = metadata.get("test_examples")
+    if (
+        isinstance(expected_examples, bool)
+        or not isinstance(expected_examples, int)
+        or expected_examples < 1
+    ):
+        raise RuntimeError(
+            f"Run metadata lacks a valid expected test example count for {run_id}."
+        )
+    if n != expected_examples:
+        raise RuntimeError(
+            f"Prediction archive for {run_id} contains {n} beat rows, "
+            f"expected {expected_examples} from the saved test dataset."
+        )
     for name, values in (
         ("y_pred", y_pred), ("records", records), ("samples", samples),
         ("subject_groups", subject_groups),

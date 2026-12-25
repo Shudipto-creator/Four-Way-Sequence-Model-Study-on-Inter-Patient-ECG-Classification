@@ -90,6 +90,17 @@ def predict_classifier(
     }
     if require_beat_identity:
         n = outputs["y_true"].size
+        try:
+            expected_count = len(loader.dataset)
+        except (AttributeError, TypeError) as exc:
+            raise ValueError(
+                "Beat identity evaluation requires a sized map-style dataset."
+            ) from exc
+        if n != expected_count:
+            raise ValueError(
+                f"Evaluation produced {n} beat rows, but the test dataset contains "
+                f"{expected_count}; partial test evaluation is not allowed."
+            )
         for key in ("records", "samples", "subject_groups"):
             if outputs[key].shape != (n,):
                 raise ValueError(

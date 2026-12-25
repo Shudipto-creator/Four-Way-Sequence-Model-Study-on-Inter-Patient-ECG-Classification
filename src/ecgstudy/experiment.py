@@ -390,6 +390,11 @@ def run_mitbih_condition(
     config_payload = json.dumps(config, sort_keys=True, separators=(",", ":"), default=str)
     config_hash = hashlib.sha256(config_payload.encode("utf-8")).hexdigest()
     base_config_hash = sha256_file(config_path)
+    # Materialize the held out dataset only after validation has selected the checkpoint.
+    test_ds = MITBIHWindowDataset(
+        index_path, signal_dir, "test", window_seconds, data_cfg["sampling_rate"],
+        include_classes=primary_classes,
+    )
     write_json_atomic(results_dir / "metadata" / f"{run_id}.json", {
         "run_id": run_id, "git_commit": get_git_commit(), "config_sha256": config_hash,
         "base_config_sha256": base_config_hash,
@@ -397,15 +402,11 @@ def run_mitbih_condition(
         "experiment_tag": experiment_tag, "config": config, "protocol": protocol,
         "train_records": list(split.train_records),
         "validation_records": list(split.validation_records), "test_records": list(split.test_records),
+        "test_examples": len(test_ds),
         "parameter_match": parameter_report, "training": trained, "hardware": hardware,
         "mamba_impl": effective_mamba_impl,
         "checkpoint": str(checkpoint_path), "history": str(history_path),
     })
-    # The test set is materialized only after validation has selected the checkpoint.
-    test_ds = MITBIHWindowDataset(
-        index_path, signal_dir, "test", window_seconds, data_cfg["sampling_rate"],
-        include_classes=primary_classes,
-    )
     test_loader = DataLoader(test_ds, batch_size=batch_size, shuffle=False)
     metrics, outputs = evaluate_classifier(
         model, test_loader, trainer.device, require_beat_identity=True
