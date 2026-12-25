@@ -94,6 +94,8 @@ No performance value, confidence interval, fitted slope, or figure derived from 
 
 **Reporting.** Ablation analysis reports the full hybrid parameter count, the ablation parameter count, the ratio, and the fraction removed. Because component removal also changes model capacity, these contrasts estimate the combined effect of the component removal and the capacity reduction. They are not parameter-matched causal estimates of an individual component's effect. Do not describe them as parameter matched. Any capacity-matched control must be registered as a separate experiment with a documented width or allocation rule.
 
+**Initialization control.** The local-only and summary-only projections are narrower because inactive input columns are removed. Their initialization range is set to the same bound as one active half of the original combined projection. Without this, the reduced fan-in would change the initial active-path scale in addition to removing the other attention branch.
+
 **Effect.** This changes the instantiated parameter counts for the ablations and removes an accidental Mamba kernel dependency from the attention-only model. It does not change the four primary model families. Existing artifacts produced by the old ablation implementation must not be combined with the revised ablation results. The code revision changes, so source-revision-bound approvals and tuning evidence must be regenerated before training. No training is launched by this amendment.
 
 

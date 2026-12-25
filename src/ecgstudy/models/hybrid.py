@@ -1,6 +1,8 @@
 """Gated Mamba and attention encoder with truly reduced component ablations."""
 from __future__ import annotations
 
+import math
+
 import torch
 from torch import nn
 
@@ -62,9 +64,15 @@ class GatedMambaAttentionBlock(nn.Module):
         if variant == "mamba_only":
             self.attention_projection = None
         elif variant in {"local_only", "summary_only"}:
-            # A one branch projection avoids retaining dead input columns that
-            # would receive zero gradients in the corresponding ablation.
+            # Remove the inactive branch columns but retain the initialization
+            # range that those active columns had in the full 2*attention_dim
+            # projection. Otherwise halving fan-in would silently increase the
+            # initial active-path scale.
             self.attention_projection = nn.Linear(attention_dim, d_model)
+            bound = 1.0 / math.sqrt(2 * attention_dim)
+            nn.init.uniform_(self.attention_projection.weight, -bound, bound)
+            if self.attention_projection.bias is not None:
+                nn.init.uniform_(self.attention_projection.bias, -bound, bound)
         else:
             self.attention_projection = nn.Linear(2 * attention_dim, d_model)
 

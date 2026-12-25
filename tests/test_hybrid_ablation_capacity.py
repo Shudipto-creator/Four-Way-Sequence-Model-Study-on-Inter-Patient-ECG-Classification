@@ -110,3 +110,17 @@ def test_ablation_parameter_counts_reflect_removed_components(small_config):
     assert counts["no_gate"] < counts["full"]
     assert counts["mamba_only"] < counts["full"]
     assert counts["attention_only"] < counts["full"]
+
+
+
+@pytest.mark.parametrize("variant", ["local_only", "summary_only"])
+def test_single_branch_projection_preserves_full_projection_initialization_scale(
+    small_config, variant
+):
+    attention_dim = small_config["model"]["hybrid"]["attention_dim"]
+    model = build_model("hybrid", small_config, variant=variant)
+    projection = model.encoder.blocks[0].attention_projection
+    expected_bound = (2 * attention_dim) ** -0.5
+
+    assert projection.weight.abs().max().item() <= expected_bound
+    assert projection.bias.abs().max().item() <= expected_bound
