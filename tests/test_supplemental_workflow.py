@@ -142,3 +142,16 @@ def test_supplemental_matrix_runs_the_a16_unique_condition_design():
 
 
 
+
+
+
+def test_supplemental_runner_defines_one_ledger_append_helper():
+    script_path = (
+        Path(__file__).resolve().parents[1] / "scripts" / "run_supplemental.py"
+    )
+    module = ast.parse(script_path.read_text(encoding="utf-8"))
+    helper_count = sum(
+        isinstance(node, ast.FunctionDef) and node.name == "_ensure_ledger_row"
+        for node in module.body
+    )
+    assert helper_count == 1

@@ -347,15 +347,5 @@ def main() -> None:
         raise
 
 
-def _ensure_ledger_row(path: Path, row: dict) -> None:
-    existing = set()
-    if path.is_file():
-        with path.open("r", encoding="utf-8", newline="") as handle:
-            for item in csv.DictReader(handle):
-                existing.add(item.get("run_id", ""))
-    if row["run_id"] not in existing:
-        append_csv_row(path, row, SUPPLEMENTAL_LEDGER_COLUMNS)
-
-
 if __name__ == "__main__":
     main()
