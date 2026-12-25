@@ -67,10 +67,10 @@ Do not install or upgrade PyTorch, CUDA, Mamba, or any other package during this
 ## Stage D: Verify the pinned research notebook and source
 
 1. Open the prepared repository notebook `notebooks/run_on_colab.ipynb`.
-2. Confirm it is the version on the current `main` branch.
+2. Confirm it is the version on the current `research/validity-audit` branch. Do not substitute `main` while this audit remains in draft.
 3. Report the Git commit SHA used by that notebook.
 4. Confirm the notebook contains disabled defaults for:
-   - `APPROVE_G1 = False`
+   - `G1_REVIEWED_BY_USER = False`
    - `APPROVE_COMPUTE_TIER = False`
    - `LAUNCH_APPROVED_EXPERIMENTS = False`
 5. Do not change these flags.
