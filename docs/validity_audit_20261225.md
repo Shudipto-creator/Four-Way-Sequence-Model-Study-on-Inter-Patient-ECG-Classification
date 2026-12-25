@@ -31,3 +31,16 @@ Paired comparisons must match record and sample IDs in addition to labels and pa
 ## Limits
 
 This audit is targeted, not a systematic review of every journal. No new training or external validation has been performed. The added alignment check does not implement the remaining experiments. Existing hypotheses are unchanged; any new analyses require a dated amendment.
+
+
+## Follow up corrections from the 2026-12-25 peer feedback
+
+### H5(a) interpretation
+
+The confidence interval issue is already corrected by protocol amendment A9. The 0.05 absolute accuracy margin introduced in A6 was retired because it had no task specific justification. H5(a) now reports the paired hybrid versus Transformer probe differences descriptively only. Its evaluator cannot return confirmed or non inferiority. The separately registered H5(c) 0.01 macro F1 margin remains a different endpoint and comparison.
+
+### Hybrid ablation parameter accounting
+
+Amendment A10 removes inactive Mamba, local attention, summary attention, projection, and gate modules from variants that do not compute with them. The local only and summary only projections are sized to their one active input. The tests require every remaining trainable parameter to receive a gradient in a forward and backward pass. The ablation report records full and ablation trainable parameter counts and the fraction removed.
+
+Because removing a component also changes model capacity, these ablations are component removal experiments, not parameter matched causal estimates. A capacity matched control would be a separate preregistered experiment. No training results were changed or created by this code amendment.
