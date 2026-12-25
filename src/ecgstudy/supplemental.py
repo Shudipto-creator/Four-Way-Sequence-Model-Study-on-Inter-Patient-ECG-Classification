@@ -523,7 +523,17 @@ def supplemental_reference_window(context: dict, model_name: str, context_key: s
             f"Context {context_key!r} is not registered for supplemental model {model_name!r}."
         )
     if context_key == "context_independent":
-        return float(context["context_independent_reference_window_seconds"])
+        supplemental_cfg = context.get("supplemental_config", {})
+        reference_window = context.get(
+            "context_independent_reference_window_seconds",
+            supplemental_cfg.get(
+                "context_independent_reference_window_seconds",
+                supplemental_cfg.get("learning_rate_selection_window_seconds"),
+            ),
+        )
+        if reference_window is None:
+            raise ValueError("The context independent RR reference window is not configured.")
+        return float(reference_window)
     return float(context_key)
 
 
@@ -551,7 +561,11 @@ def build_supplemental_model_for_context(context: dict, model_name: str):
     if model_name not in context["models"]:
         raise ValueError(f"Unknown supplemental model {model_name!r}.")
     from ecgstudy.models.supplemental import build_supplemental_model
-    model_config = {"model": context["supplemental_config"]["model"]}
+    supplemental_cfg = context.get("supplemental_config", {})
+    model_section = supplemental_cfg.get("model")
+    if model_section is None:
+        model_section = context.get("base_config", {}).get("model", {})
+    model_config = {"model": model_section}
     return build_supplemental_model(
         model_name,
         model_config,
