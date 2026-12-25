@@ -94,6 +94,7 @@ def _valid_lr_payload():
         "supplemental_config_sha256": "supp_hash",
         "selection_window_seconds": 3.0,
         "selection_seed": 0,
+        "learning_rate_grid": [0.001, 0.0005, 0.0002],
         "validation_only": True,
         "test_records_touched": False,
         "contexts_by_model": {
