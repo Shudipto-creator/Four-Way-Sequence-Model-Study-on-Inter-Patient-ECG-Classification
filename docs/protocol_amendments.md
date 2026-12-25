@@ -108,3 +108,12 @@ No performance value, confidence interval, fitted slope, or figure derived from 
 **Decision rule.** H5(c) is confirmed only when the lower bound of every selected crossed patient and seed interval at the registered 95 percent confidence level, with at least 2,000 resamples, is strictly greater than negative 0.01. The evaluator verifies the confidence level and resample count against the active configuration. It is rejected if any selected interval has its upper bound strictly below negative 0.01. All other cases, including incomplete seed coverage, are inconclusive or not evaluated. A confidence interval containing zero is not treated as equivalence or non-inferiority.
 
 **Effect.** This changes the statistical decision procedure, not model training or test predictions. Previously generated H5(c) verdict files must be regenerated from the crossed bootstrap artifact. It does not make the project publication ready or authorize final training.
+
+
+## Amendment A12, 2026-12-25: make selected ablation capacity explicit in run metadata
+
+**Issue.** The experiment metadata stored the four-family parameter matching report, which is a reference comparison. For an ablation run, that report is not the parameter count of the selected ablation architecture. Although the run ledger already records the instantiated model parameter count, the metadata could be misread as describing the ablation itself.
+
+**Decision.** Every run now stores a separate selected model capacity record with the exact model name, selected variant, trainable parameter count, registered parameter count, trainable and registered parameter tensor counts, and active hybrid component inventory. The run ledger parameter field is populated from the same selected capacity record. The four-family parameter matching report remains a separate reference comparison and is not presented as the ablation capacity.
+
+**Effect.** This adds explicit provenance and reporting fields. It does not change model architecture, initialization, training, or predictions. Existing run metadata created before this amendment must not be described as having the new selected model capacity inventory.
