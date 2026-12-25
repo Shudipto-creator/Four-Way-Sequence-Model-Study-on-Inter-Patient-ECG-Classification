@@ -34,7 +34,7 @@ from ecgstudy.utils import (
 
 SUPPLEMENTAL_RUN_COLUMNS = [
     "run_id", "timestamp", "git_commit", "protocol", "dataset", "task",
-    "model", "architecture", "window_s", "sampling_rate_hz", "length_samples",
+    "model", "model_display_name", "architecture", "window_s", "sampling_rate_hz", "length_samples",
     "tokens", "patch", "seed", "lr", "effective_batch", "params",
     "epochs_run", "best_epoch", "val_macro_f1", "test_macro_f1_4",
     "f1_N", "f1_S", "f1_V", "f1_F",
@@ -262,7 +262,8 @@ def main() -> None:
                     "protocol": context["protocol"],
                     "dataset": "MIT-BIH",
                     "task": "supplemental four class N/S/V/F beat classification",
-                    "model": model.model_name,
+                    "model": model_name,
+                    "model_display_name": model.model_name,
                     "architecture": type(model).__name__,
                     "window_s": window,
                     "sampling_rate_hz": int(data_cfg["sampling_rate"]),

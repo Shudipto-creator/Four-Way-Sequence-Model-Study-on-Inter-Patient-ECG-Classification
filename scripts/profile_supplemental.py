@@ -18,7 +18,7 @@ from ecgstudy.supplemental import (
     read_supplemental_gate,
     supplemental_root,
 )
-from ecgstudy.utils import get_hardware_info, utc_timestamp, write_json_atomic
+from ecgstudy.utils import get_hardware_info, sha256_file, utc_timestamp, write_json_atomic
 
 
 PROFILE_COLUMNS = [
@@ -216,6 +216,9 @@ def main() -> None:
         "data_split": "validation",
         "seed": seed,
         "rows": expected_rows,
+        "csv_sha256": sha256_file(output_csv),
+        "learning_rate_selection_seed": seed,
+        "mac_counter": "torch forward hooks on Conv1d and Linear modules",
         "mac_operator_scope": (
             "Conv1d and Linear MACs only. Normalization, activation, pooling, "
             "residual addition, memory movement and unsupported ops are excluded."

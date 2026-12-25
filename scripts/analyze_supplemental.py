@@ -14,7 +14,7 @@ from ecgstudy.supplemental import (
     read_supplemental_gate,
     supplemental_root,
 )
-from ecgstudy.utils import utc_timestamp, write_json_atomic
+from ecgstudy.utils import sha256_file, utc_timestamp, write_json_atomic
 
 
 PAIRWISE_COMPARISONS = (
@@ -50,6 +50,198 @@ def _load_predictions(path: Path) -> dict[str, np.ndarray]:
     ).all():
         raise ValueError("Supplemental predictions contain labels outside N/S/V/F.")
     return data
+
+
+
+
+
+def validate_profile_artifacts(
+    profile_csv: Path,
+    profile_json: Path,
+    context: dict,
+) -> pd.DataFrame:
+    """Validate complete validation-only timing and MAC evidence for this revision."""
+    if not profile_csv.is_file() or not profile_json.is_file():
+        raise FileNotFoundError("Supplemental inference profile CSV and JSON are both required.")
+    metadata = json.loads(profile_json.read_text(encoding="utf-8"))
+    expected_metadata = {
+        "git_commit": context["git_commit"],
+        "base_config_sha256": context["base_config_sha256"],
+        "supplemental_config_sha256": context["supplemental_config_sha256"],
+        "data_split": "validation",
+        "seed": int(context["seeds"][0]),
+    }
+    for key, expected in expected_metadata.items():
+        if metadata.get(key) != expected:
+            raise RuntimeError(
+                f"Supplemental profile metadata has invalid {key}: "
+                f"{metadata.get(key)!r}, expected {expected!r}."
+            )
+
+    frame = pd.read_csv(profile_csv)
+    required = {
+        "model", "window_s", "batch_size", "seed", "latency_ms_median",
+        "latency_ms_iqr", "peak_allocated_mb", "macs_per_batch",
+        "macs_per_example", "parameters", "git_commit", "mac_operator_scope",
+        "data_split",
+    }
+    missing = required - set(frame.columns)
+    if missing:
+        raise ValueError(f"Supplemental profile CSV is missing fields: {sorted(missing)}")
+    if sha256_file(profile_csv) != metadata.get("csv_sha256"):
+        raise RuntimeError("Supplemental profile CSV hash does not match its metadata.")
+    if int(metadata.get("rows", -1)) != len(frame):
+        raise ValueError("Supplemental profile row count does not match its metadata.")
+    if metadata.get("mac_counter") != "torch forward hooks on Conv1d and Linear modules":
+        raise ValueError("Supplemental profile MAC counter description is missing or unsupported.")
+    if set(frame["git_commit"].astype(str)) != {context["git_commit"]}:
+        raise RuntimeError("Supplemental profile contains a stale source revision.")
+    if set(frame["data_split"].astype(str)) != {"validation"}:
+        raise ValueError("Supplemental inference profiling must use validation data only.")
+    if set(pd.to_numeric(frame["seed"], errors="raise").astype(int)) != {
+        int(context["seeds"][0])
+    }:
+        raise ValueError("Supplemental profiling seed does not match the registered profile seed.")
+
+    expected = {
+        (model, float(window), batch)
+        for model in context["models"]
+        for window in context["windows_seconds"]
+        for batch in (1, 32)
+    }
+    observed = {
+        (str(row.model), float(row.window_s), int(row.batch_size))
+        for row in frame.itertuples(index=False)
+    }
+    if observed != expected or len(frame) != len(expected):
+        raise ValueError("Supplemental inference profile is incomplete, duplicated, or unexpected.")
+
+    for column in ("latency_ms_median", "latency_ms_iqr", "macs_per_batch", "macs_per_example", "parameters"):
+        values = pd.to_numeric(frame[column], errors="coerce").to_numpy(dtype=np.float64)
+        if not np.isfinite(values).all():
+            raise ValueError(f"Supplemental profile contains non finite {column} values.")
+        if column == "latency_ms_iqr":
+            if np.any(values < 0):
+                raise ValueError("Supplemental profile latency IQR cannot be negative.")
+        elif np.any(values <= 0):
+            raise ValueError(f"Supplemental profile {column} values must be positive.")
+
+    if metadata.get("hardware", {}).get("gpu", "CPU") != "CPU":
+        peak = pd.to_numeric(frame["peak_allocated_mb"], errors="coerce").to_numpy(dtype=np.float64)
+        if not np.isfinite(peak).all() or np.any(peak <= 0):
+            raise ValueError("GPU supplemental profiling must report positive peak allocated memory.")
+    scope = frame["mac_operator_scope"].astype(str)
+    if not scope.eq(str(metadata.get("mac_operator_scope", ""))).all():
+        raise ValueError("Supplemental profile rows do not match the declared MAC operator scope.")
+    return frame
+
+
+def validate_metadata_and_prediction(
+    row,
+    metadata: dict,
+    archive: dict[str, np.ndarray],
+    context: dict,
+    expected_model: str,
+) -> None:
+    """Cross check the run ledger, metadata, capacity gate and prediction identities."""
+    run_id = str(row.run_id)
+    expected_values = {
+        "git_commit": context["git_commit"],
+        "base_config_sha256": context["base_config_sha256"],
+        "supplemental_config_sha256": context["supplemental_config_sha256"],
+        "run_id": run_id,
+        "protocol": context["protocol"],
+        "model": expected_model,
+        "window_seconds": float(row.window_s),
+        "seed": int(row.seed),
+    }
+    for key, expected in expected_values.items():
+        observed = metadata.get(key)
+        if key == "window_seconds":
+            try:
+                matches = float(observed) == expected
+            except (TypeError, ValueError):
+                matches = False
+        elif key == "seed":
+            matches = isinstance(observed, (int, np.integer)) and not isinstance(observed, bool) and int(observed) == expected
+        else:
+            matches = observed == expected
+        if not matches:
+            raise RuntimeError(
+                f"Supplemental metadata for {run_id} has invalid {key}: "
+                f"{observed!r}, expected {expected!r}."
+            )
+
+    capacity = read_supplemental_gate(context, "G2_capacity")["models"][expected_model]
+    if metadata.get("parameter_capacity") != capacity:
+        raise RuntimeError(f"Supplemental capacity metadata differs from G2 for {run_id}.")
+    if int(row.params) != int(capacity["trainable_parameters"]):
+        raise RuntimeError(f"Supplemental ledger parameter count differs from G2 for {run_id}.")
+    expected_display = str(capacity["model_name"])
+    if str(row.model_display_name) != expected_display:
+        raise RuntimeError(f"Supplemental ledger display model name is wrong for {run_id}.")
+    if metadata.get("model_name") != expected_display:
+        raise RuntimeError(f"Supplemental metadata display model name is wrong for {run_id}.")
+
+    input_mode = metadata.get("input_mode", {})
+    expected_mode = {
+        "waveform": bool(capacity["uses_waveform"]),
+        "rr_features": bool(capacity["uses_rr_features"]),
+        "waveform_loaded": bool(capacity["uses_waveform"]),
+    }
+    if input_mode != expected_mode:
+        raise RuntimeError(f"Supplemental input mode metadata is wrong for {run_id}.")
+
+    rr_metadata_digest = sha256_file(context["rr_metadata_path"])
+    if metadata.get("rr_feature_metadata_sha256") != rr_metadata_digest:
+        raise RuntimeError(f"Supplemental RR metadata hash is wrong for {run_id}.")
+    expected_rr_files = (
+        {
+            split: context["rr_metadata"]["split_artifacts"][split]["sha256"]
+            for split in ("train", "validation", "test")
+        }
+        if capacity["uses_rr_features"] else {}
+    )
+    if metadata.get("rr_feature_files") != expected_rr_files:
+        raise RuntimeError(f"Supplemental RR feature file provenance is wrong for {run_id}.")
+    expected_deployment = (
+        context["rr_metadata"]["deployment_status"]
+        if capacity["uses_rr_features"] else "not_used"
+    )
+    if metadata.get("rr_deployment_status") != expected_deployment:
+        raise RuntimeError(f"Supplemental RR deployment status is wrong for {run_id}.")
+
+    n = int(metadata.get("test_examples", -1))
+    if n < 1 or archive["y_true"].size != n:
+        raise ValueError(f"Supplemental prediction count does not match metadata for {run_id}.")
+    expected_support = {
+        name: int(np.count_nonzero(archive["y_true"] == index))
+        for index, name in enumerate(context["primary_classes"])
+    }
+    if metadata.get("test_support") != expected_support:
+        raise ValueError(f"Supplemental test support metadata is wrong for {run_id}.")
+    for name, value in expected_support.items():
+        ledger_value = int(getattr(row, f"support_{name}"))
+        if ledger_value != value:
+            raise ValueError(f"Supplemental ledger test support for {name} is wrong for {run_id}.")
+
+
+def validate_identity_matrix(
+    identity_reference: dict,
+    models: tuple[str, ...],
+    windows: tuple[float, ...],
+) -> None:
+    """Require exact target beat identity consistency across every seed/model/context."""
+    reference = identity_reference[(models[0], float(windows[0]))]
+    for window in windows:
+        for model_name in models:
+            candidate = identity_reference[(model_name, float(window))]
+            for field in ("y_true", "records", "samples", "subject_groups"):
+                if not np.array_equal(reference[field], candidate[field]):
+                    raise ValueError(
+                        f"Test beat identity differs across model or context at "
+                        f"{window:g}s ({field})."
+                    )
 
 
 def _atomic_csv(frame: pd.DataFrame, path: Path) -> None:
@@ -134,11 +326,10 @@ def main() -> None:
         ):
             if metadata.get(key) != expected:
                 raise RuntimeError(f"Supplemental metadata for {run_id} has invalid {key}.")
-        if int(metadata.get("test_examples", -1)) < 1:
-            raise ValueError(f"Supplemental metadata has invalid test count for {run_id}.")
         archive = _load_predictions(root / "preds" / f"{run_id}.npz")
-        if archive["y_true"].size != int(metadata["test_examples"]):
-            raise ValueError(f"Prediction count does not match metadata for {run_id}.")
+        validate_metadata_and_prediction(
+            row, metadata, archive, context, str(row.model)
+        )
         key = (str(row.model), float(row.window_s))
         seed = int(row.seed)
         if key not in predictions:
@@ -155,16 +346,9 @@ def main() -> None:
                     )
         predictions[key][seed] = archive["y_pred"]
 
-    # Compare identities across all three supplemental models at every context.
-    for window in context["windows_seconds"]:
-        reference = identity_reference[("multiscale_cnn", float(window))]
-        for model_name in context["models"]:
-            candidate = identity_reference[(model_name, float(window))]
-            for field in ("y_true", "records", "samples", "subject_groups"):
-                if not np.array_equal(reference[field], candidate[field]):
-                    raise ValueError(
-                        f"Test beat identity differs across models at {window:g}s ({field})."
-                    )
+    validate_identity_matrix(
+        identity_reference, tuple(context["models"]), tuple(context["windows_seconds"])
+    )
 
     summary_rows = []
     metric_columns = (
@@ -174,26 +358,11 @@ def main() -> None:
         "rec_N", "rec_S", "rec_V", "rec_F",
         "train_time_s", "epoch_time_s", "train_throughput_sps",
     )
-    profile = pd.read_csv(profile_path)
-    required_profile = {
-        "model", "window_s", "batch_size", "latency_ms_median",
-        "latency_ms_iqr", "peak_allocated_mb", "macs_per_example",
-    }
-    if required_profile - set(profile.columns):
-        raise ValueError("Supplemental inference profile schema is incomplete.")
-    profile = profile.loc[profile["git_commit"].astype(str) == context["git_commit"]]
-    expected_profiles = {
-        (model, float(window), batch)
-        for model in context["models"]
-        for window in context["windows_seconds"]
-        for batch in (1, 32)
-    }
-    actual_profiles = {
-        (str(row.model), float(row.window_s), int(row.batch_size))
-        for row in profile.itertuples(index=False)
-    }
-    if actual_profiles != expected_profiles or len(profile) != len(expected_profiles):
-        raise ValueError("Supplemental inference profile is incomplete or duplicated.")
+    profile = validate_profile_artifacts(
+        profile_path,
+        root / "profiling" / "inference.json",
+        context,
+    )
 
     for model_name in context["models"]:
         for window in context["windows_seconds"]:
