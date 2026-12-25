@@ -10,7 +10,6 @@ import pandas as pd
 from ecgstudy.probe import verify_probe_sequence_alignment
 from ecgstudy.stats import (
     bootstrap_seed_averaged_accuracy_multiway,
-    cluster_bootstrap_seed_averaged_paired_accuracy_multiway,
 )
 from ecgstudy.utils import (
     get_git_commit, utc_timestamp, validate_artifact_revision,

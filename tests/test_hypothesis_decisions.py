@@ -12,7 +12,7 @@ MODULE = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(MODULE)
 
 h5c_noninferiority_verdict = MODULE.h5c_noninferiority_verdict
-h5a_descriptive_summary = MODULE.h5a_descriptive_summary
+h5a_noninferiority_verdict = MODULE.h5a_noninferiority_verdict
 
 
 def crossed_row(
@@ -165,39 +165,157 @@ def test_h5c_rejects_duplicate_comparison_rows():
 
 
 
-def test_h5a_zero_crossing_interval_is_never_equivalence_or_noninferiority():
-    probe = pd.DataFrame([
-        {
-            "model_a": "hybrid",
-            "variant_a": "full",
-            "model_b": "transformer",
-            "variant_b": "full",
-            "d_beats": 128,
-            "difference": 0.002,
-            "ci_low": -0.01,
-            "ci_high": 0.014,
-        }
-    ])
-    status, evidence = h5a_descriptive_summary(probe)
-    assert status == "exploratory_only"
-    assert "does not establish equivalence or non-inferiority" in evidence
+def probe_row(
+    distance,
+    ci_low=-0.03,
+    ci_high=0.01,
+    seed_ids="0,1,2,3,4",
+    n_seeds=5,
+    protocol="strict_subject",
+):
+    return {
+        "protocol": protocol,
+        "d_beats": distance,
+        "model_a": "hybrid",
+        "variant_a": "full",
+        "model_b": "transformer",
+        "variant_b": "full",
+        "difference": (ci_low + ci_high) / 2,
+        "ci_low": ci_low,
+        "ci_high": ci_high,
+        "seed_ids": seed_ids,
+        "n_seeds": n_seeds,
+        "n_key_groups": 4,
+        "n_filler_groups": 4,
+        "n_resamples": 2000,
+        "confidence": 0.95,
+        "interval_type": "paired crossed dyadic-patient and training-seed percentile bootstrap",
+    }
 
 
-def test_h5a_interval_excluding_zero_still_does_not_create_unregistered_ni_claim():
-    probe = pd.DataFrame([
-        {
-            "model_a": "hybrid",
-            "variant_a": "full",
-            "model_b": "transformer",
-            "variant_b": "full",
-            "d_beats": 128,
-            "difference": 0.02,
-            "ci_low": 0.01,
-            "ci_high": 0.03,
-        }
-    ])
-    status, _ = h5a_descriptive_summary(probe)
-    assert status == "exploratory_only"
+EXPECTED_DISTANCES = [2, 8, 32, 128, 512, 1024]
+
+
+def test_h5a_confirms_when_zero_crossing_intervals_clear_the_prespecified_margin():
+    probe = pd.DataFrame([probe_row(distance) for distance in EXPECTED_DISTANCES])
+    status, evidence = h5a_noninferiority_verdict(
+        probe, [0, 1, 2, 3, 4], EXPECTED_DISTANCES, margin=0.05
+    )
+    assert status == "confirmed"
+    assert "An interval containing zero can support non-inferiority" in evidence
+
+
+def test_h5a_rejects_when_any_distance_is_worse_than_the_margin():
+    rows = [probe_row(distance) for distance in EXPECTED_DISTANCES]
+    rows[-1] = probe_row(1024, ci_low=-0.09, ci_high=-0.06)
+    status, evidence = h5a_noninferiority_verdict(
+        pd.DataFrame(rows), [0, 1, 2, 3, 4], EXPECTED_DISTANCES, margin=0.05
+    )
+    assert status == "rejected"
+    assert "non-inferiority margin is 0.050" in evidence
+
+
+def test_h5a_is_inconclusive_when_any_interval_does_not_clear_the_margin():
+    rows = [probe_row(distance) for distance in EXPECTED_DISTANCES]
+    rows[3] = probe_row(128, ci_low=-0.05, ci_high=0.02)
+    status, _ = h5a_noninferiority_verdict(
+        pd.DataFrame(rows), [0, 1, 2, 3, 4], EXPECTED_DISTANCES, margin=0.05
+    )
+    assert status == "inconclusive"
+
+
+def test_h5a_requires_all_registered_distances():
+    rows = [probe_row(distance) for distance in EXPECTED_DISTANCES[:-1]]
+    status, evidence = h5a_noninferiority_verdict(
+        pd.DataFrame(rows), [0, 1, 2, 3, 4], EXPECTED_DISTANCES, margin=0.05
+    )
+    assert status == "inconclusive"
+    assert "Missing distances: [1024]" in evidence
+
+
+def test_h5a_requires_the_complete_pre_registered_seed_set():
+    rows = [
+        probe_row(distance, seed_ids="0,1,2", n_seeds=3)
+        for distance in EXPECTED_DISTANCES
+    ]
+    status, evidence = h5a_noninferiority_verdict(
+        pd.DataFrame(rows), [0, 1, 2, 3, 4], EXPECTED_DISTANCES, margin=0.05
+    )
+    assert status == "inconclusive"
+    assert "Reduced seed tiers are exploratory" in evidence
+
+
+def test_h5a_rejects_patient_only_bootstrap_intervals():
+    rows = [probe_row(distance) for distance in EXPECTED_DISTANCES]
+    for row in rows:
+        row["interval_type"] = "patient cluster bootstrap with fixed seeds"
+    status, evidence = h5a_noninferiority_verdict(
+        pd.DataFrame(rows), [0, 1, 2, 3, 4], EXPECTED_DISTANCES, margin=0.05
+    )
+    assert status == "not_evaluated"
+    assert "crossed dyadic-patient and training-seed" in evidence
+
+
+def test_h5a_rejects_wrong_confidence_level_and_resample_count():
+    rows = [probe_row(distance) for distance in EXPECTED_DISTANCES]
+    rows[0]["confidence"] = 0.90
+    status, evidence = h5a_noninferiority_verdict(
+        pd.DataFrame(rows), [0, 1, 2, 3, 4], EXPECTED_DISTANCES,
+        margin=0.05, expected_confidence=0.95,
+    )
+    assert status == "not_evaluated"
+    assert "registered 0.950 confidence level" in evidence
+
+    rows = [probe_row(distance) for distance in EXPECTED_DISTANCES]
+    rows[0]["n_resamples"] = 500
+    status, evidence = h5a_noninferiority_verdict(
+        pd.DataFrame(rows), [0, 1, 2, 3, 4], EXPECTED_DISTANCES,
+        margin=0.05, minimum_resamples=2000,
+    )
+    assert status == "not_evaluated"
+    assert "at least 2000" in evidence
+
+
+def test_h5a_ignores_conventional_record_split_for_primary_inference():
+    rows = [
+        probe_row(distance, protocol="canonical_record")
+        for distance in EXPECTED_DISTANCES
+    ]
+    status, evidence = h5a_noninferiority_verdict(
+        pd.DataFrame(rows), [0, 1, 2, 3, 4], EXPECTED_DISTANCES, margin=0.05
+    )
+    assert status == "not_evaluated"
+    assert "strict-subject" in evidence
+
+
+def test_h5a_rejects_duplicate_distance_rows_and_seed_ids():
+    rows = [probe_row(distance) for distance in EXPECTED_DISTANCES]
+    rows.append(probe_row(2))
+    status, evidence = h5a_noninferiority_verdict(
+        pd.DataFrame(rows), [0, 1, 2, 3, 4], EXPECTED_DISTANCES, margin=0.05
+    )
+    assert status == "not_evaluated"
+    assert "exactly one" in evidence
+
+    rows = [
+        probe_row(distance, seed_ids="0,1,2,3,3")
+        for distance in EXPECTED_DISTANCES
+    ]
+    status, evidence = h5a_noninferiority_verdict(
+        pd.DataFrame(rows), [0, 1, 2, 3, 4], EXPECTED_DISTANCES, margin=0.05
+    )
+    assert status == "inconclusive"
+    assert "exactly once" in evidence
+
+
+def test_h5a_rejects_non_full_model_variants():
+    rows = [probe_row(distance) for distance in EXPECTED_DISTANCES]
+    rows[0]["variant_a"] = "summary_only"
+    status, _ = h5a_noninferiority_verdict(
+        pd.DataFrame(rows), [0, 1, 2, 3, 4], EXPECTED_DISTANCES, margin=0.05
+    )
+    assert status == "inconclusive"
+
 
 
 def test_h5c_rejects_non_full_model_variants():

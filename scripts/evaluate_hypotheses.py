@@ -216,33 +216,189 @@ def h5c_noninferiority_verdict(
     return status, evidence
 
 
-def h5a_descriptive_summary(probe: pd.DataFrame) -> tuple[str, str]:
-    """Describe the H5(a) probe contrast without making an unsupported NI claim."""
+def h5a_noninferiority_verdict(
+    probe: pd.DataFrame,
+    expected_seed_ids: tuple[int, ...] | list[int],
+    expected_distances: tuple[int, ...] | list[int],
+    margin: float = 0.05,
+    expected_confidence: float = 0.95,
+    minimum_resamples: int = 2000,
+) -> tuple[str, str]:
+    """Evaluate full Hybrid versus Transformer non-inferiority at every probe distance."""
+    expected_seeds = {int(value) for value in expected_seed_ids}
+    expected_distance_list = [int(value) for value in expected_distances]
+    expected_distance_set = set(expected_distance_list)
+    if (
+        not expected_seeds
+        or len(expected_seeds) != len(expected_seed_ids)
+        or not expected_distance_list
+        or len(expected_distance_set) != len(expected_distance_list)
+        or any(value <= 0 for value in expected_distance_list)
+    ):
+        raise ValueError("Expected seeds and probe distances must be non-empty and unique.")
+    if not np.isfinite(margin) or not 0.0 < margin <= 1.0:
+        raise ValueError("The non-inferiority margin must be finite and in (0, 1].")
+    if not 0.0 < expected_confidence < 1.0:
+        raise ValueError("Expected confidence must lie strictly between zero and one.")
+    if minimum_resamples < 1:
+        raise ValueError("Minimum bootstrap resamples must be positive.")
     if probe.empty:
-        return "not_evaluated", "No paired subject-clustered probe comparisons are available."
+        return "not_evaluated", "No paired probe comparisons are available."
+
+    required = {
+        "protocol", "d_beats", "model_a", "variant_a", "model_b", "variant_b",
+        "difference", "ci_low", "ci_high", "seed_ids", "n_seeds",
+        "n_key_groups", "n_filler_groups", "n_resamples", "confidence",
+        "interval_type",
+    }
+    missing = required - set(probe.columns)
+    if missing:
+        raise ValueError(
+            f"Probe comparison table is missing fields: {sorted(missing)}"
+        )
 
     full = probe.loc[
-        (probe["model_a"] == "hybrid") & (probe["variant_a"] == "full")
-        & (probe["model_b"] == "transformer") & (probe["variant_b"] == "full")
+        (probe["protocol"].astype(str) == "strict_subject")
+        & (probe["model_a"].astype(str) == "hybrid")
+        & (probe["variant_a"].astype(str) == "full")
+        & (probe["model_b"].astype(str) == "transformer")
+        & (probe["variant_b"].astype(str) == "full")
     ].copy()
     if full.empty:
-        return "not_evaluated", "Full hybrid and Transformer paired probe data are missing."
+        return (
+            "not_evaluated",
+            "No strict-subject full Hybrid versus full Transformer probe comparison is available.",
+        )
 
-    improved = full.loc[full["ci_low"] > 0]
-    worse = full.loc[full["ci_high"] < 0]
-    overlaps_zero = full.loc[
-        (full["ci_low"] <= 0) & (full["ci_high"] >= 0)
+    full["d_beats"] = pd.to_numeric(full["d_beats"], errors="coerce")
+    selected = full.loc[full["d_beats"].isin(expected_distance_set)].copy()
+    if selected["d_beats"].duplicated().any():
+        return (
+            "not_evaluated",
+            "H5(a) requires exactly one full Hybrid versus full Transformer interval per registered distance.",
+        )
+    observed_distances = {
+        int(value) for value in selected["d_beats"].dropna().tolist()
+    }
+    missing_distances = sorted(expected_distance_set - observed_distances)
+    if missing_distances:
+        return (
+            "inconclusive",
+            f"H5(a) requires every registered probe distance {sorted(expected_distance_set)}. "
+            f"Missing distances: {missing_distances}. Reduced distance tiers are exploratory.",
+        )
+    selected = selected.sort_values("d_beats")
+    if len(selected) != len(expected_distance_set):
+        return "not_evaluated", "H5(a) has duplicate or ambiguous registered distance rows."
+
+    expected_interval = "paired crossed dyadic-patient and training-seed percentile bootstrap"
+    if not selected["interval_type"].astype(str).eq(expected_interval).all():
+        return (
+            "not_evaluated",
+            "H5(a) requires paired crossed dyadic-patient and training-seed percentile bootstrap intervals.",
+        )
+
+    def parse_seed_ids(value) -> tuple[list[int], set[int]]:
+        try:
+            parsed = [
+                int(item.strip())
+                for item in str(value).split(",")
+                if item.strip()
+            ]
+            return parsed, set(parsed)
+        except (TypeError, ValueError):
+            return [], set()
+
+    parsed_seed_ids = [
+        parse_seed_ids(value) for value in selected["seed_ids"].tolist()
+    ]
+    observed_seed_sets = [seed_set for _, seed_set in parsed_seed_ids]
+    unique_seed_lists = all(
+        len(values) == len(set(values)) for values, _ in parsed_seed_ids
+    )
+    recorded_seed_counts = pd.to_numeric(selected["n_seeds"], errors="coerce")
+    if not (
+        unique_seed_lists
+        and all(seed_set == expected_seeds for seed_set in observed_seed_sets)
+        and recorded_seed_counts.eq(len(expected_seeds)).all()
+    ):
+        observed = [values for values, _ in parsed_seed_ids]
+        return (
+            "inconclusive",
+            f"H5(a) requires every pre-registered training seed exactly once: "
+            f"{sorted(expected_seeds)}. Observed seed lists: {observed}. "
+            "Reduced seed tiers are exploratory and cannot confirm non-inferiority.",
+        )
+
+    confidence = pd.to_numeric(selected["confidence"], errors="coerce")
+    resamples = pd.to_numeric(selected["n_resamples"], errors="coerce")
+    if not np.isfinite(confidence.to_numpy(dtype=float)).all() or not np.isclose(
+        confidence.to_numpy(dtype=float), expected_confidence
+    ).all():
+        return (
+            "not_evaluated",
+            f"H5(a) requires the registered {expected_confidence:.3f} confidence level.",
+        )
+    if not np.isfinite(resamples.to_numpy(dtype=float)).all() or not (
+        resamples >= minimum_resamples
+    ).all():
+        return (
+            "not_evaluated",
+            f"H5(a) requires at least {minimum_resamples} crossed bootstrap resamples.",
+        )
+
+    numeric_columns = [
+        "difference", "ci_low", "ci_high", "n_key_groups", "n_filler_groups",
+    ]
+    numeric = selected[numeric_columns].apply(pd.to_numeric, errors="coerce")
+    if not np.isfinite(numeric.to_numpy(dtype=float)).all():
+        return "not_evaluated", "H5(a) contains missing or non-finite interval metadata."
+    if (numeric["n_key_groups"] < 2).any() or (numeric["n_filler_groups"] < 2).any():
+        return (
+            "not_evaluated",
+            "H5(a) requires at least two independent KEY and two filler donor patients.",
+        )
+    if (numeric["ci_low"] > numeric["ci_high"]).any():
+        return "not_evaluated", "H5(a) contains reversed confidence interval bounds."
+    if (
+        (numeric["ci_low"] < -1.0).any()
+        or (numeric["ci_high"] > 1.0).any()
+        or (numeric["difference"] < -1.0).any()
+        or (numeric["difference"] > 1.0).any()
+    ):
+        return "not_evaluated", "Probe accuracy differences or bounds fall outside [-1, 1]."
+
+    lower_clears_margin = numeric["ci_low"].gt(-margin)
+    upper_below_margin = numeric["ci_high"].lt(-margin)
+    if lower_clears_margin.all():
+        status = "confirmed"
+    elif upper_below_margin.any():
+        status = "rejected"
+    else:
+        status = "inconclusive"
+
+    rows = [
+        {
+            "distance": int(row.d_beats),
+            "difference": float(row.difference),
+            "ci_low": float(row.ci_low),
+            "ci_high": float(row.ci_high),
+        }
+        for row in selected.itertuples(index=False)
     ]
     evidence = (
-        "H5(a) is descriptive only. A confidence interval containing zero does not "
-        "establish equivalence or non-inferiority. No defensible task-specific "
-        "non-inferiority margin was registered for this synthetic diagnostic task. "
-        f"Intervals favoring hybrid: {improved['d_beats'].astype(int).tolist()}. "
-        f"Intervals favoring Transformer: {worse['d_beats'].astype(int).tolist()}. "
-        f"Intervals overlapping zero: {overlaps_zero['d_beats'].astype(int).tolist()}. "
-        f"Paired differences: {full[['d_beats','difference','ci_low','ci_high']].to_dict('records')}."
+        f"Strict-subject full Hybrid minus full Transformer paired crossed dyadic-patient "
+        f"and training-seed bootstrap at all registered distances {sorted(expected_distance_set)}. "
+        f"The absolute accuracy non-inferiority margin is {margin:.3f}. This reuses the "
+        "pre-registered five percentage point tolerance in H4 for the same synthetic probe "
+        "accuracy measure; it is a benchmark tolerance, not a clinical threshold. "
+        f"Non-inferiority requires every lower 95 percent confidence bound to be strictly "
+        f"greater than {-margin:.3f}. Results: {rows}. "
+        "An interval containing zero can support non-inferiority only when its lower bound "
+        "also clears the negative margin."
     )
-    return "exploratory_only", evidence
+    return status, evidence
+
 
 
 def result_rows():
@@ -258,6 +414,19 @@ def main():
     expected_seed_ids = tuple(int(value) for value in config.get("seeds", ()))
     if not expected_seed_ids or len(expected_seed_ids) != len(set(expected_seed_ids)):
         raise ValueError("The configuration must register unique training seed IDs.")
+    probe_config = config.get("probe", {})
+    expected_probe_distances = [
+        int(value) for value in probe_config.get("distances_beats", ())
+    ]
+    unseen_distance = probe_config.get("unseen_distance_beats")
+    if unseen_distance is not None:
+        expected_probe_distances.append(int(unseen_distance))
+    if (
+        not expected_probe_distances
+        or len(expected_probe_distances) != len(set(expected_probe_distances))
+        or any(value <= 0 for value in expected_probe_distances)
+    ):
+        raise ValueError("The configuration must register unique positive probe distances.")
     root = Path(args.results)
     stats = root / "statistics"
     stats.mkdir(parents=True, exist_ok=True)
@@ -478,10 +647,18 @@ def main():
             rows.append(verdict("not_evaluated", "No paired subject clustered probe comparisons are available. H5a has no equivalence or non inferiority verdict.",
                                 hypothesis, title))
     else:
-        status, evidence = h5a_descriptive_summary(probe)
+        evaluation_cfg = config.get("evaluation", {})
+        status, evidence = h5a_noninferiority_verdict(
+            probe,
+            expected_seed_ids,
+            expected_probe_distances,
+            margin=0.05,
+            expected_confidence=float(evaluation_cfg.get("confidence_level", 0.95)),
+            minimum_resamples=int(evaluation_cfg.get("bootstrap_resamples", 2000)),
+        )
         rows.append(verdict(
             status, evidence, "H5a",
-            "Exploratory paired difference, full hybrid versus Transformer on the probe",
+            "At every registered distance, full Hybrid accuracy is non-inferior to full Transformer within 0.05",
         ))
 
         local = probe.loc[
