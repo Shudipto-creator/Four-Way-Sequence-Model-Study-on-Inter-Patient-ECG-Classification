@@ -86,6 +86,7 @@ def test_dataset_can_attach_split_aligned_rr_features(tmp_path):
     np.save(signal_dir / "100.npy", np.zeros(500, dtype=np.float32))
 
     rr = np.arange(18, dtype=np.float32).reshape(2, 9)
+    rr[:, -3:] = np.asarray([[1, 0, 1], [1, 1, 1]], dtype=np.float32)
     dataset = MITBIHWindowDataset(
         index_path, signal_dir, "train", 0.4, 360,
         include_classes=("N", "S", "V", "F"),
