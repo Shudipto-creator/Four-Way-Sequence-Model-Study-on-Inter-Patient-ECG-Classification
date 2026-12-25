@@ -182,3 +182,48 @@ def test_rr_split_preparation_fits_scaler_on_training_split_only(tmp_path):
     changed = prepare_rr_feature_splits(base, sampling_rate_hz=100)
     assert changed.metadata["scaler"]["center"] == prepared.metadata["scaler"]["center"]
     assert changed.metadata["scaler"]["scale"] == prepared.metadata["scaler"]["scale"]
+
+
+from scripts.prepare_rr_features import prepare_rr_feature_artifacts
+
+
+def test_prepare_rr_feature_artifacts_fits_scaler_on_train_only(tmp_path):
+    processed = tmp_path / "processed"
+    processed.mkdir()
+    base = processed / "mitbih_index_strict_subject.csv"
+    pd.DataFrame({
+        "record": [100],
+        "sample": [100],
+        "label": ["N"],
+        "split": ["train"],
+        "subject_group": ["patient_100"],
+    }).to_csv(base, index=False)
+
+    for split, records, samples in (
+        ("train", [100, 100, 100], [100, 200, 500]),
+        ("validation", [200, 200], [100, 600]),
+        ("test", [300, 300], [200, 900]),
+    ):
+        pd.DataFrame({
+            "record": records,
+            "sample": samples,
+            "label": ["N"] * len(records),
+            "split": [split] * len(records),
+            "subject_group": [f"patient_{records[0]}"] * len(records),
+        }).to_csv(base.with_name(f"{base.stem}_{split}{base.suffix}"), index=False)
+
+    output = processed / "rr_features"
+    metadata = prepare_rr_feature_artifacts(
+        index_path=base,
+        output_dir=output,
+        sampling_rate_hz=100,
+        protocol="strict_subject",
+        history_beats=2,
+        config_sha256="config_sha",
+    )
+    assert metadata["feature_semantics"]["normalization_fit_split"] == "train"
+    assert metadata["standardizer"]["fit_rows"] == 3
+    assert metadata["split_artifacts"]["validation"]["rows"] == 2
+    assert metadata["split_artifacts"]["test"]["rows"] == 2
+    assert metadata["git_commit"]
+    assert metadata["split_artifacts"]["train"]["sha256"]

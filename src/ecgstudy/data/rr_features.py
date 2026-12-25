@@ -249,6 +249,33 @@ class RRFeatureStandardizer:
     def fit_transform(self, training_features) -> np.ndarray:
         return self.fit(training_features).transform(training_features)
 
+    @classmethod
+    def from_dict(cls, payload: dict) -> "RRFeatureStandardizer":
+        if not isinstance(payload, dict):
+            raise ValueError("RR scaler payload must be a mapping.")
+        if tuple(payload.get("feature_names", ())) != RR_FEATURE_NAMES:
+            raise ValueError("RR scaler feature schema does not match the current implementation.")
+        center = np.asarray(payload.get("center"), dtype=np.float64)
+        scale = np.asarray(payload.get("scale"), dtype=np.float64)
+        fit_rows = payload.get("fit_rows")
+        if (
+            center.shape != (len(RR_VALUE_NAMES),)
+            or scale.shape != (len(RR_VALUE_NAMES),)
+            or not np.isfinite(center).all()
+            or not np.isfinite(scale).all()
+            or np.any(scale <= 0)
+            or isinstance(fit_rows, bool)
+            or not isinstance(fit_rows, int)
+            or fit_rows < 1
+            or payload.get("scaling") != "training_only_median_iqr"
+        ):
+            raise ValueError("RR scaler metadata is incomplete or invalid.")
+        scaler = cls()
+        scaler.center_ = center
+        scaler.scale_ = scale
+        scaler.n_fit_rows_ = fit_rows
+        return scaler
+
     def to_dict(self) -> dict:
         if self.center_ is None or self.scale_ is None:
             raise RuntimeError("RRFeatureStandardizer has not been fitted.")

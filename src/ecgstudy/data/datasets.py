@@ -7,6 +7,7 @@ import pandas as pd
 import torch
 from torch.utils.data import Dataset, Sampler
 from ecgstudy.data.labels import AAMI_CLASSES
+from ecgstudy.data.rr_features import RR_FEATURE_NAMES
 from ecgstudy.data.windows import extract_centered_window
 
 LABEL_TO_ID = {label: index for index, label in enumerate(AAMI_CLASSES)}
@@ -56,7 +57,57 @@ class MITBIHWindowDataset(Dataset):
         self.split_class_support = {
             name: int((split_frame["label"] == name).sum()) for name in AAMI_CLASSES
         }
-        self.frame = split_frame.loc[split_frame["label"].isin(requested)].reset_index(drop=True)
+        selected_mask = split_frame["label"].isin(requested).to_numpy(dtype=bool)
+        self.frame = split_frame.loc[selected_mask].reset_index(drop=True)
+        self.rr_feature_path = Path(rr_feature_csv) if rr_feature_csv is not None else None
+        self.rr_feature_dim = 0
+        self._rr_features: np.ndarray | None = None
+        if self.rr_feature_path is not None:
+            if not self.rr_feature_path.is_file():
+                raise FileNotFoundError(
+                    f"RR feature table is missing: {self.rr_feature_path}. "
+                    "Run scripts/prepare_rr_features.py before constructing an RR dataset."
+                )
+            rr_frame = pd.read_csv(self.rr_feature_path)
+            required_rr = {"record", "sample", *RR_FEATURE_NAMES}
+            missing_rr = required_rr - set(rr_frame.columns)
+            if missing_rr:
+                raise ValueError(
+                    f"RR feature table is missing columns: {sorted(missing_rr)}"
+                )
+            if rr_frame[["record", "sample"]].duplicated().any():
+                raise ValueError("RR feature table contains duplicate record and sample keys.")
+            source_keys = set(
+                map(
+                    tuple,
+                    split_frame[["record", "sample"]].astype(np.int64).to_numpy().tolist(),
+                )
+            )
+            rr_keys = set(
+                map(
+                    tuple,
+                    rr_frame[["record", "sample"]].astype(np.int64).to_numpy().tolist(),
+                )
+            )
+            if source_keys != rr_keys:
+                missing_keys = sorted(source_keys - rr_keys)[:5]
+                extra_keys = sorted(rr_keys - source_keys)[:5]
+                raise ValueError(
+                    "RR feature table identity coverage differs from the split index. "
+                    f"Missing keys: {missing_keys}; extra keys: {extra_keys}."
+                )
+            rr_indexed = rr_frame.set_index(["record", "sample"])
+            target_index = pd.MultiIndex.from_frame(
+                split_frame[["record", "sample"]].astype(np.int64)
+            )
+            aligned = rr_indexed.reindex(target_index)
+            all_features = aligned.loc[:, list(RR_FEATURE_NAMES)].to_numpy(dtype=np.float32)
+            if not np.isfinite(all_features).all():
+                raise ValueError("RR feature table contains non-finite aligned features.")
+            if not np.isin(all_features[:, -3:], (0.0, 1.0)).all():
+                raise ValueError("RR feature missingness masks must contain only zero or one.")
+            self._rr_features = np.ascontiguousarray(all_features[selected_mask])
+            self.rr_feature_dim = len(RR_FEATURE_NAMES)
         if self.frame.empty:
             raise ValueError(
                 f"No beats remain in split {split!r} after filtering to {requested}"
