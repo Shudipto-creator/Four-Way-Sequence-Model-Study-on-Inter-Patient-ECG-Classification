@@ -16,13 +16,16 @@ from ecgstudy.supplemental import (
     build_supplemental_model_for_context,
     load_supplemental_context,
     read_supplemental_gate,
+    supplemental_context_keys,
+    supplemental_reference_window,
     supplemental_root,
 )
 from ecgstudy.utils import get_hardware_info, sha256_file, utc_timestamp, write_json_atomic
 
 
 PROFILE_COLUMNS = [
-    "model", "window_s", "batch_size", "seed", "latency_ms_median",
+    "model", "window_s", "context_behavior", "reference_window_s",
+    "batch_size", "seed", "latency_ms_median",
     "latency_ms_iqr", "peak_allocated_mb", "macs_per_batch",
     "macs_per_example", "parameters", "git_commit", "timestamp",
     "mac_operator_scope", "data_split",
@@ -129,9 +132,20 @@ def main() -> None:
 
     rows = []
     for model_name in context["models"]:
-        for window in context["windows_seconds"]:
+        for context_key in supplemental_context_keys(context, model_name):
+            window = supplemental_reference_window(context, model_name, context_key)
+            context_behavior = (
+                "context_invariant"
+                if context_key == "context_independent"
+                else "context_dependent"
+            )
+            run_label = (
+                "context_independent"
+                if context_key == "context_independent"
+                else f"{window:g}s"
+            )
             checkpoint_name = (
-                f"supplemental_{model_name}_{window:g}s_seed{seed}_{context['protocol']}.pt"
+                f"supplemental_{model_name}_{run_label}_seed{seed}_{context['protocol']}.pt"
             )
             checkpoint_path = root / "checkpoints" / checkpoint_name
             if not checkpoint_path.is_file():
@@ -184,7 +198,9 @@ def main() -> None:
                 ))
                 rows.append({
                     "model": model_name,
-                    "window_s": float(window),
+                    "window_s": context_key,
+                    "context_behavior": context_behavior,
+                    "reference_window_s": float(window),
                     "batch_size": batch_size,
                     "seed": seed,
                     "latency_ms_median": measured["latency_ms_median"],
@@ -204,7 +220,10 @@ def main() -> None:
             del set_model
 
     frame = pd.DataFrame(rows, columns=PROFILE_COLUMNS)
-    expected_rows = len(context["models"]) * len(context["windows_seconds"]) * 2
+    expected_rows = sum(
+        len(supplemental_context_keys(context, model_name)) * 2
+        for model_name in context["models"]
+    )
     if len(frame) != expected_rows or frame.duplicated(["model", "window_s", "batch_size"]).any():
         raise RuntimeError("Supplemental inference profile matrix is incomplete or duplicated.")
     _atomic_frame(frame, output_csv)
@@ -216,6 +235,10 @@ def main() -> None:
         "data_split": "validation",
         "seed": seed,
         "rows": expected_rows,
+        "contexts_by_model": {
+            name: list(supplemental_context_keys(context, name))
+            for name in context["models"]
+        },
         "csv_sha256": sha256_file(output_csv),
         "learning_rate_selection_seed": seed,
         "mac_counter": "torch forward hooks on Conv1d and Linear modules",

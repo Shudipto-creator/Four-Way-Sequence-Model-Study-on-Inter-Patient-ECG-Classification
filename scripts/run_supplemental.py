@@ -21,6 +21,8 @@ from ecgstudy.supplemental import (
     read_supplemental_gate,
     supplemental_root,
     validate_supplemental_learning_rate_payload,
+    supplemental_context_keys,
+    supplemental_reference_window,
 )
 from ecgstudy.train import Trainer, inverse_frequency_weights
 from ecgstudy.utils import (
@@ -34,7 +36,8 @@ from ecgstudy.utils import (
 
 SUPPLEMENTAL_RUN_COLUMNS = [
     "run_id", "timestamp", "git_commit", "protocol", "dataset", "task",
-    "model", "model_display_name", "architecture", "window_s", "sampling_rate_hz", "length_samples",
+    "model", "model_display_name", "architecture", "window_s", "context_behavior",
+    "sampling_rate_hz", "length_samples",
     "tokens", "patch", "seed", "lr", "effective_batch", "params",
     "epochs_run", "best_epoch", "val_macro_f1", "test_macro_f1_4",
     "f1_N", "f1_S", "f1_V", "f1_F",
@@ -134,9 +137,20 @@ def main() -> None:
     inventory = read_supplemental_gate(context, "G2_capacity")["models"]
 
     for model_name in models:
-        for window in windows:
+        for context_key in supplemental_context_keys(context, model_name):
+            window = supplemental_reference_window(context, model_name, context_key)
+            context_behavior = (
+                "context_invariant"
+                if context_key == "context_independent"
+                else "context_dependent"
+            )
             for seed in seeds:
-                run_id = f"supplemental_{model_name}_{window:g}s_seed{seed}_{context['protocol']}"
+                run_label = (
+                    "context_independent"
+                    if context_key == "context_independent"
+                    else f"{window:g}s"
+                )
+                run_id = f"supplemental_{model_name}_{run_label}_seed{seed}_{context['protocol']}"
                 paths = _artifact_paths(root, run_id)
                 _assert_new_run(paths, ledger, run_id)
                 set_seed(seed)
@@ -217,7 +231,12 @@ def main() -> None:
                     "model": model_name,
                     "model_name": model.model_name,
                     "architecture": type(model).__name__,
-                    "window_seconds": window,
+                    "window_seconds": (
+                        None if context_key == "context_independent" else float(window)
+                    ),
+                    "context_key": context_key,
+                    "context_behavior": context_behavior,
+                    "training_reference_window_seconds": float(window),
                     "seed": seed,
                     "learning_rate": selected_lrs[model_name],
                     "class_names": list(context["primary_classes"]),
@@ -250,8 +269,15 @@ def main() -> None:
                 }
                 write_json_atomic(paths["metadata"], metadata)
 
-                length_samples = int(round(window * data_cfg["sampling_rate"]))
+                length_samples = (
+                    0 if context_key == "context_independent"
+                    else int(round(window * data_cfg["sampling_rate"]))
+                )
                 patch = int(base["model"].get("patch_size", 8))
+                tokens = (
+                    0 if context_key == "context_independent"
+                    else int(math.ceil(length_samples / patch))
+                )
                 f1 = metrics["f1"]
                 precision = metrics["precision"]
                 recall = metrics["recall"]
@@ -265,11 +291,12 @@ def main() -> None:
                     "model": model_name,
                     "model_display_name": model.model_name,
                     "architecture": type(model).__name__,
-                    "window_s": window,
+                    "window_s": context_key,
+                    "context_behavior": context_behavior,
                     "sampling_rate_hz": int(data_cfg["sampling_rate"]),
                     "length_samples": length_samples,
-                    "tokens": int(math.ceil(length_samples / patch)),
-                    "patch": patch,
+                    "tokens": tokens,
+                    "patch": (0 if context_key == "context_independent" else patch),
                     "seed": seed,
                     "lr": selected_lrs[model_name],
                     "effective_batch": effective_batch,

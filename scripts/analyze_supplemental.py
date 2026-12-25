@@ -12,6 +12,8 @@ from ecgstudy.stats import cluster_seed_bootstrap_paired_macro_f1
 from ecgstudy.supplemental import (
     load_supplemental_context,
     read_supplemental_gate,
+    supplemental_context_keys,
+    supplemental_reference_window,
     supplemental_root,
 )
 from ecgstudy.utils import sha256_file, utc_timestamp, write_json_atomic
@@ -96,7 +98,8 @@ def validate_profile_artifacts(
 
     frame = pd.read_csv(profile_csv)
     required = {
-        "model", "window_s", "batch_size", "seed", "latency_ms_median",
+        "model", "window_s", "context_behavior", "reference_window_s",
+        "batch_size", "seed", "latency_ms_median",
         "latency_ms_iqr", "peak_allocated_mb", "macs_per_batch",
         "macs_per_example", "parameters", "git_commit", "mac_operator_scope",
         "data_split",
@@ -120,13 +123,13 @@ def validate_profile_artifacts(
         raise ValueError("Supplemental profiling seed does not match the registered profile seed.")
 
     expected = {
-        (model, float(window), batch)
+        (model, context_key, batch)
         for model in context["models"]
-        for window in context["windows_seconds"]
+        for context_key in supplemental_context_keys(context, model)
         for batch in (1, 32)
     }
     observed = {
-        (str(row.model), float(row.window_s), int(row.batch_size))
+        (str(row.model), str(row.window_s), int(row.batch_size))
         for row in frame.itertuples(index=False)
     }
     if observed != expected or len(frame) != len(expected):
@@ -161,6 +164,13 @@ def validate_metadata_and_prediction(
 ) -> None:
     """Cross check the run ledger, metadata, capacity gate and prediction identities."""
     run_id = str(row.run_id)
+    context_key = str(row.window_s)
+    expected_window = (
+        None if context_key == "context_independent" else float(context_key)
+    )
+    reference_window = supplemental_reference_window(
+        context, expected_model, context_key
+    )
     expected_values = {
         "git_commit": context["git_commit"],
         "base_config_sha256": context["base_config_sha256"],
@@ -168,12 +178,23 @@ def validate_metadata_and_prediction(
         "run_id": run_id,
         "protocol": context["protocol"],
         "model": expected_model,
-        "window_seconds": float(row.window_s),
+        "context_key": context_key,
+        "window_seconds": expected_window,
+        "context_behavior": (
+            "context_invariant"
+            if context_key == "context_independent"
+            else "context_dependent"
+        ),
+        "training_reference_window_seconds": reference_window,
         "seed": int(row.seed),
     }
     for key, expected in expected_values.items():
         observed = metadata.get(key)
         if key == "window_seconds":
+            matches = observed is None if expected is None else (
+                observed is not None and float(observed) == expected
+            )
+        elif key == "training_reference_window_seconds":
             try:
                 matches = float(observed) == expected
             except (TypeError, ValueError):
@@ -244,19 +265,20 @@ def validate_metadata_and_prediction(
 
 def validate_identity_matrix(
     identity_reference: dict,
-    models: tuple[str, ...],
-    windows: tuple[float, ...],
+    context: dict,
 ) -> None:
-    """Require exact target beat identity consistency across every seed/model/context."""
-    reference = identity_reference[(models[0], float(windows[0]))]
-    for window in windows:
-        for model_name in models:
-            candidate = identity_reference[(model_name, float(window))]
+    """Require exact target beat identity consistency across all fitted contexts."""
+    models = tuple(context["models"])
+    waveform_windows = tuple(context["windows_seconds"])
+    reference = identity_reference[(models[0], format(float(waveform_windows[0]), "g"))]
+    for model_name in models:
+        for context_key in supplemental_context_keys(context, model_name):
+            candidate = identity_reference[(model_name, context_key)]
             for field in ("y_true", "records", "samples", "subject_groups"):
                 if not np.array_equal(reference[field], candidate[field]):
                     raise ValueError(
-                        f"Test beat identity differs across model or context at "
-                        f"{window:g}s ({field})."
+                        f"Test beat identity differs across model or context "
+                        f"({context_key}, {field})."
                     )
 
 
@@ -311,18 +333,19 @@ def main() -> None:
         raise RuntimeError("Supplemental ledger includes a stale supplemental configuration.")
 
     expected_runs = {
-        (model, float(window), int(seed))
+        (model, context_key, int(seed))
         for model in context["models"]
-        for window in context["windows_seconds"]
+        for context_key in supplemental_context_keys(context, model)
         for seed in context["seeds"]
     }
     observed_runs = {
-        (str(row.model), float(row.window_s), int(row.seed))
+        (str(row.model), str(row.window_s), int(row.seed))
         for row in ledger.itertuples(index=False)
     }
     if observed_runs != expected_runs or len(ledger) != len(expected_runs):
         raise ValueError(
-            "Supplemental ledger is not the complete three model, four context, five seed matrix."
+            "Supplemental ledger is not the complete context aware three model, "
+            "five seed run matrix."
         )
 
     predictions = {}
@@ -346,7 +369,7 @@ def main() -> None:
         validate_metadata_and_prediction(
             row, metadata, archive, context, str(row.model)
         )
-        key = (str(row.model), float(row.window_s))
+        key = (str(row.model), str(row.window_s))
         seed = int(row.seed)
         if key not in predictions:
             predictions[key] = {}
@@ -362,9 +385,7 @@ def main() -> None:
                     )
         predictions[key][seed] = archive["y_pred"]
 
-    validate_identity_matrix(
-        identity_reference, tuple(context["models"]), tuple(context["windows_seconds"])
-    )
+    validate_identity_matrix(identity_reference, context)
 
     summary_rows = []
     metric_columns = (
@@ -381,14 +402,19 @@ def main() -> None:
     )
 
     for model_name in context["models"]:
-        for window in context["windows_seconds"]:
+        for context_key in supplemental_context_keys(context, model_name):
             selected = ledger.loc[
                 (ledger["model"] == model_name)
-                & (pd.to_numeric(ledger["window_s"]) == float(window))
+                & (ledger["window_s"].astype(str) == context_key)
             ].sort_values("seed")
             row = {
                 "model": model_name,
-                "window_s": float(window),
+                "window_s": context_key,
+                "context_behavior": (
+                    "context_invariant"
+                    if context_key == "context_independent"
+                    else "context_dependent"
+                ),
                 "n_seeds": len(selected),
                 "params": int(selected["params"].iloc[0]),
                 "exploratory_status": "descriptive_only",
@@ -425,14 +451,25 @@ def main() -> None:
         context["base_config"]["evaluation"].get("bootstrap_resamples", 2000)
     )
     for window_index, window in enumerate(context["windows_seconds"]):
-        identity = identity_reference[("multiscale_cnn", float(window))]
+        context_key = format(float(window), "g")
+        identity = identity_reference[("multiscale_cnn", context_key)]
         y_true = identity["y_true"].astype(np.int64)
         groups = identity["subject_groups"].astype(str)
         for pair_index, (model_a, model_b, rationale) in enumerate(PAIRWISE_COMPARISONS):
             result = cluster_seed_bootstrap_paired_macro_f1(
                 y_true,
-                predictions[(model_a, float(window))],
-                predictions[(model_b, float(window))],
+                predictions[(
+                    model_a,
+                    "context_independent"
+                    if model_a in context["context_independent_models"]
+                    else context_key,
+                )],
+                predictions[(
+                    model_b,
+                    "context_independent"
+                    if model_b in context["context_independent_models"]
+                    else context_key,
+                )],
                 groups,
                 labels=(0, 1, 2, 3),
                 n_resamples=bootstrap_resamples,
@@ -444,6 +481,19 @@ def main() -> None:
             comparisons.append({
                 "window_s": float(window),
                 "model_a": model_a,
+                "model_a_context_key": (
+                    "context_independent"
+                    if model_a in context["context_independent_models"]
+                    else context_key
+                ),
+                "model_b_context_key": (
+                    "context_independent"
+                    if model_b in context["context_independent_models"]
+                    else context_key
+                ),
+                "rr_only_predictions_reused": (
+                    model_a == "rr_only" or model_b == "rr_only"
+                ),
                 "model_b": model_b,
                 "rationale": rationale,
                 **result,
@@ -470,6 +520,10 @@ def main() -> None:
         "models": list(context["models"]),
         "windows_seconds": list(context["windows_seconds"]),
         "seeds": list(context["seeds"]),
+        "fitted_contexts_by_model": {
+            name: list(supplemental_context_keys(context, name))
+            for name in context["models"]
+        },
         "class_names": list(context["primary_classes"]),
         "analysis_status": "exploratory_only",
         "paired_interval_type": "paired crossed patient and training-seed percentile bootstrap",
