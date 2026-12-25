@@ -10,6 +10,88 @@ import pandas as pd
 from ecgstudy.utils import get_git_commit, load_yaml, utc_timestamp, validate_artifact_revision
 
 
+
+
+CONFIRMATORY_HYPOTHESIS_FAMILIES = ("H1", "H2", "H4", "H5a", "H5b", "H5c")
+
+
+def validate_confirmatory_multiplicity_config(evaluation: dict) -> dict:
+    """Fail closed unless the six claim families use the registered Bonferroni design."""
+    families = tuple(str(value) for value in evaluation.get(
+        "confirmatory_hypothesis_families", ()
+    ))
+    if families != CONFIRMATORY_HYPOTHESIS_FAMILIES:
+        raise ValueError(
+            "Confirmatory hypothesis family must be exactly "
+            f"{CONFIRMATORY_HYPOTHESIS_FAMILIES}, received {families}."
+        )
+    alpha = float(evaluation.get("confirmatory_familywise_alpha", float("nan")))
+    confidence = float(evaluation.get("confirmatory_confidence_level", float("nan")))
+    resamples = evaluation.get("confirmatory_bootstrap_resamples")
+    if not np.isfinite(alpha) or not 0.0 < alpha < 1.0:
+        raise ValueError("Confirmatory familywise alpha must lie strictly between zero and one.")
+    expected_confidence = 1.0 - alpha / len(families)
+    if not np.isfinite(confidence) or not np.isclose(
+        confidence, expected_confidence, rtol=0.0, atol=1e-12
+    ):
+        raise ValueError(
+            "Confirmatory confidence level must equal one minus familywise alpha "
+            "divided by the number of registered claim families."
+        )
+    if (
+        isinstance(resamples, bool)
+        or not isinstance(resamples, int)
+        or resamples < 20000
+    ):
+        raise ValueError("Confirmatory bootstrap analysis requires at least 20,000 resamples.")
+    return {
+        "families": families,
+        "familywise_alpha": alpha,
+        "confidence_level": confidence,
+        "bootstrap_resamples": resamples,
+        "method": "Bonferroni familywise confidence intervals across six composite claim families",
+    }
+
+
+def slope_diagnostic_verdict(checks: list[dict], hypothesis: str) -> tuple[str, str]:
+    """Report finite range slopes as engineering diagnostics, not inferential tests."""
+    available = [item for item in checks if int(item.get("n", 0)) > 0]
+    if not available:
+        return "not_evaluated", "No completed finite range slope measurements are available."
+    passed = sum(bool(item.get("pass")) for item in available)
+    details = "; ".join(
+        f"{item.get('label', 'slope criterion')}: {item.get('values', [])}, "
+        f"{'within' if item.get('pass') else 'outside'} registered engineering range"
+        for item in available
+    )
+    return (
+        "descriptive_only",
+        f"{hypothesis} is a descriptive engineering diagnostic only. The current "
+        "finite range slope fits have no bootstrap uncertainty interval, so these "
+        "values cannot confirm or reject a statistical scaling hypothesis. "
+        f"{passed}/{len(checks)} registered slope criteria are within their engineering range. "
+        f"Details: {details}",
+    )
+
+
+def h5d_slope_diagnostic_verdict(differences: list[dict]) -> tuple[str, str]:
+    if not differences:
+        return "not_evaluated", "No matched Mamba and hybrid slope measurements are available."
+    passed = sum(
+        float(item["absolute_slope_difference"]) <= 0.25
+        for item in differences
+    )
+    return (
+        "descriptive_only",
+        "H5(d) is a descriptive engineering comparison only. The slope estimates "
+        "have no sampling uncertainty interval and cannot confirm or reject "
+        "inferential equivalence. "
+        f"{passed}/{len(differences)} matched finite range slope differences are within 0.25. "
+        f"Details: {differences}",
+    )
+
+
+
 def read_csv(path: Path) -> pd.DataFrame:
     frame = pd.read_csv(path) if path.is_file() else pd.DataFrame()
     validate_artifact_revision(frame, f"statistical artifact {path.name}")
@@ -44,8 +126,8 @@ def h5c_noninferiority_verdict(
     crossed: pd.DataFrame,
     expected_seed_ids: tuple[int, ...] | list[int],
     margin: float = 0.01,
-    expected_confidence: float = 0.95,
-    minimum_resamples: int = 2000,
+    expected_confidence: float = 0.9916666666666667,
+    minimum_resamples: int = 20000,
 ) -> tuple[str, str]:
     """Apply H5(c) to strict-subject crossed patient and training-seed intervals."""
     expected = {int(value) for value in expected_seed_ids}
@@ -411,6 +493,8 @@ def main():
     parser.add_argument("--config", default="configs/base.yaml")
     args = parser.parse_args()
     config = load_yaml(args.config)
+    evaluation_cfg = config.get("evaluation", {})
+    multiplicity = validate_confirmatory_multiplicity_config(evaluation_cfg)
     expected_seed_ids = tuple(int(value) for value in config.get("seeds", ()))
     if not expected_seed_ids or len(expected_seed_ids) != len(set(expected_seed_ids)):
         raise ValueError("The configuration must register unique training seed IDs.")
@@ -580,20 +664,10 @@ def main():
             | ((slopes["family"] == "transformer") & sdpa),
             "peak_mem_mb", 0.8, 1.2, "Linear memory families", 4,
         )
-        passed = sum(item["pass"] for item in checks)
-        available = sum(item["n"] > 0 for item in checks)
-        status = (
-            "not_evaluated" if available == 0
-            else "confirmed" if passed == len(checks)
-            else "partly_confirmed" if passed else "rejected"
-        )
+        status, evidence = slope_diagnostic_verdict(checks, "H3")
         rows.append(verdict(
             status,
-            "; ".join(
-                f"{item['measurement']} {item['label']}: {item['values']}, "
-                f"criterion {'passed' if item['pass'] else 'not passed'}"
-                for item in checks
-            ),
+            evidence,
             "H3", "Registered sequence scaling exponents",
         ))
 
@@ -651,14 +725,13 @@ def main():
                 title,
             ))
     else:
-        evaluation_cfg = config.get("evaluation", {})
         status, evidence = h5a_noninferiority_verdict(
             probe,
             expected_seed_ids,
             expected_probe_distances,
             margin=0.05,
-            expected_confidence=float(evaluation_cfg.get("confidence_level", 0.95)),
-            minimum_resamples=int(evaluation_cfg.get("bootstrap_resamples", 2000)),
+            expected_confidence=multiplicity["confidence_level"],
+            minimum_resamples=multiplicity["bootstrap_resamples"],
         )
         rows.append(verdict(
             status, evidence, "H5a",
@@ -702,8 +775,8 @@ def main():
         crossed,
         expected_seed_ids,
         margin=0.01,
-        expected_confidence=float(evaluation_cfg.get("confidence_level", 0.95)),
-        minimum_resamples=int(evaluation_cfg.get("bootstrap_resamples", 2000)),
+        expected_confidence=multiplicity["confidence_level"],
+        minimum_resamples=multiplicity["bootstrap_resamples"],
     )
     rows.append(verdict(
         status, evidence, "H5c",
@@ -743,18 +816,22 @@ def main():
                 "not_evaluated",
                 "Matched Mamba and hybrid latency and memory slopes on the same hardware are required.",
             )
-        elif all(item["absolute_slope_difference"] <= 0.25 for item in differences):
-            status, evidence = "confirmed", str(differences)
-        elif all(item["absolute_slope_difference"] > 0.25 for item in differences):
-            status, evidence = "rejected", str(differences)
         else:
-            status, evidence = "partly_confirmed", str(differences)
+            status, evidence = h5d_slope_diagnostic_verdict(differences)
     rows.append(verdict(
         status, evidence, "H5d",
         "Hybrid latency and memory slopes are within 0.25 of Mamba slopes",
     ))
 
     output = pd.DataFrame(rows)
+    output["confirmatory_family"] = np.where(
+        output["hypothesis"].isin(multiplicity["families"]),
+        "Bonferroni six family confirmatory set",
+        "descriptive engineering diagnostic",
+    )
+    output["familywise_alpha"] = multiplicity["familywise_alpha"]
+    output["interval_confidence_level"] = multiplicity["confidence_level"]
+    output["bootstrap_resamples_required"] = multiplicity["bootstrap_resamples"]
     output_path = stats / "hypothesis_verdicts.csv"
     output.to_csv(output_path, index=False)
     (stats / "hypothesis_verdicts.md").write_text(

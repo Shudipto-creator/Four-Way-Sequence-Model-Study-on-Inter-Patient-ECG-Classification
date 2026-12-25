@@ -13,6 +13,9 @@ SPEC.loader.exec_module(MODULE)
 
 h5c_noninferiority_verdict = MODULE.h5c_noninferiority_verdict
 h5a_noninferiority_verdict = MODULE.h5a_noninferiority_verdict
+validate_confirmatory_multiplicity_config = MODULE.validate_confirmatory_multiplicity_config
+slope_diagnostic_verdict = MODULE.slope_diagnostic_verdict
+h5d_slope_diagnostic_verdict = MODULE.h5d_slope_diagnostic_verdict
 
 
 def crossed_row(
@@ -38,8 +41,8 @@ def crossed_row(
         "n_seeds": n_seeds,
         "n_groups": 21,
         "interval_type": "paired crossed patient and training-seed percentile bootstrap",
-        "confidence": 0.95,
-        "n_resamples": 2000,
+        "confidence": 0.9916666666666667,
+        "n_resamples": 20000,
     }
 
 
@@ -125,10 +128,10 @@ def test_h5c_rejects_wrong_confidence_level():
     row["confidence"] = 0.90
     status, evidence = h5c_noninferiority_verdict(
         pd.DataFrame([row]), [0, 1, 2, 3, 4],
-        margin=0.01, expected_confidence=0.95,
+        margin=0.01, expected_confidence=0.9916666666666667,
     )
     assert status == "not_evaluated"
-    assert "registered 0.950 confidence level" in evidence
+    assert "registered 0.992 confidence level" in evidence
 
 
 def test_h5c_rejects_too_few_bootstrap_resamples():
@@ -136,10 +139,10 @@ def test_h5c_rejects_too_few_bootstrap_resamples():
     row["n_resamples"] = 500
     status, evidence = h5c_noninferiority_verdict(
         pd.DataFrame([row]), [0, 1, 2, 3, 4],
-        margin=0.01, minimum_resamples=2000,
+        margin=0.01, minimum_resamples=20000,
     )
     assert status == "not_evaluated"
-    assert "at least 2000" in evidence
+    assert "at least 20000" in evidence
 
 
 
@@ -187,8 +190,8 @@ def probe_row(
         "n_seeds": n_seeds,
         "n_key_groups": 4,
         "n_filler_groups": 4,
-        "n_resamples": 2000,
-        "confidence": 0.95,
+        "n_resamples": 20000,
+        "confidence": 0.9916666666666667,
         "interval_type": "paired crossed dyadic-patient and training-seed percentile bootstrap",
     }
 
@@ -261,19 +264,19 @@ def test_h5a_rejects_wrong_confidence_level_and_resample_count():
     rows[0]["confidence"] = 0.90
     status, evidence = h5a_noninferiority_verdict(
         pd.DataFrame(rows), [0, 1, 2, 3, 4], EXPECTED_DISTANCES,
-        margin=0.05, expected_confidence=0.95,
+        margin=0.05, expected_confidence=0.9916666666666667,
     )
     assert status == "not_evaluated"
-    assert "registered 0.950 confidence level" in evidence
+    assert "registered 0.992 confidence level" in evidence
 
     rows = [probe_row(distance) for distance in EXPECTED_DISTANCES]
     rows[0]["n_resamples"] = 500
     status, evidence = h5a_noninferiority_verdict(
         pd.DataFrame(rows), [0, 1, 2, 3, 4], EXPECTED_DISTANCES,
-        margin=0.05, minimum_resamples=2000,
+        margin=0.05, minimum_resamples=20000,
     )
     assert status == "not_evaluated"
-    assert "at least 2000" in evidence
+    assert "at least 20000" in evidence
 
 
 def test_h5a_ignores_conventional_record_split_for_primary_inference():
@@ -345,3 +348,59 @@ def test_h5c_rejects_fewer_than_two_patient_clusters():
     )
     assert status == "not_evaluated"
     assert "at least two independent patient clusters" in evidence
+
+
+def test_confirmatory_multiplicity_config_requires_six_families_and_correct_confidence():
+    alpha = 0.05
+    family_count = 6
+    confidence = 1.0 - alpha / family_count
+    config = {
+        "confirmatory_hypothesis_families": ["H1", "H2", "H4", "H5a", "H5b", "H5c"],
+        "confirmatory_familywise_alpha": alpha,
+        "confirmatory_confidence_level": confidence,
+        "confirmatory_bootstrap_resamples": 20000,
+    }
+    result = validate_confirmatory_multiplicity_config(config)
+    assert result["families"] == ("H1", "H2", "H4", "H5a", "H5b", "H5c")
+    assert result["familywise_alpha"] == pytest.approx(0.05)
+    assert result["confidence_level"] == pytest.approx(0.9916666666666667)
+    assert result["bootstrap_resamples"] == 20000
+
+
+def test_confirmatory_multiplicity_config_rejects_wrong_family_count():
+    config = {
+        "confirmatory_hypothesis_families": ["H1", "H2"],
+        "confirmatory_familywise_alpha": 0.05,
+        "confirmatory_confidence_level": 0.975,
+        "confirmatory_bootstrap_resamples": 20000,
+    }
+    with pytest.raises(ValueError, match="exactly"):
+        validate_confirmatory_multiplicity_config(config)
+
+
+def test_confirmatory_multiplicity_config_rejects_low_confidence_or_few_resamples():
+    config = {
+        "confirmatory_hypothesis_families": ["H1", "H2", "H4", "H5a", "H5b", "H5c"],
+        "confirmatory_familywise_alpha": 0.05,
+        "confirmatory_confidence_level": 0.95,
+        "confirmatory_bootstrap_resamples": 2000,
+    }
+    with pytest.raises(ValueError, match="confidence level"):
+        validate_confirmatory_multiplicity_config(config)
+    config["confirmatory_confidence_level"] = 0.9916666666666667
+    with pytest.raises(ValueError, match="20,000"):
+        validate_confirmatory_multiplicity_config(config)
+
+
+def test_h3_and_h5d_slope_results_are_descriptive_only():
+    status_h3, evidence_h3 = slope_diagnostic_verdict(
+        [{"label": "latency", "n": 3, "pass": True, "values": [1.0, 1.1, 1.05]}],
+        "H3",
+    )
+    status_h5d, evidence_h5d = h5d_slope_diagnostic_verdict([
+        {"measurement": "latency_ms_median", "absolute_slope_difference": 0.1}
+    ])
+    assert status_h3 == "descriptive_only"
+    assert status_h5d == "descriptive_only"
+    assert "no bootstrap uncertainty interval" in evidence_h3
+    assert "no sampling uncertainty interval" in evidence_h5d
