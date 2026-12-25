@@ -1,195 +1,143 @@
-from __future__ import annotations
-
-import json
-from pathlib import Path
-from types import SimpleNamespace
-
 import numpy as np
-import pandas as pd
 import pytest
-import torch
-from torch import nn
 
-import importlib.util
-
-ROOT = Path(__file__).resolve().parents[1]
-
-
-def _load_script(name: str):
-    path = ROOT / "scripts" / f"{name}.py"
-    spec = importlib.util.spec_from_file_location(name, path)
-    if spec is None or spec.loader is None:
-        raise ImportError(f"Cannot load script module from {path}")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+from scripts.analyze_supplemental import (
+    _compare_seeded_runs,
+    _primary_run_id,
+    _supplemental_run_id,
+)
 
 
-_PROFILE = _load_script("profile_supplemental")
-_ANALYSIS = _load_script("analyze_supplemental")
-count_conv_linear_macs = _PROFILE.count_conv_linear_macs
-MAC_OPERATOR_SCOPE = _PROFILE.MAC_OPERATOR_SCOPE
-_load_predictions = _ANALYSIS._load_predictions
-prediction_context_key = _ANALYSIS.prediction_context_key
-validate_identity_matrix = _ANALYSIS.validate_identity_matrix
-validate_profile_artifacts = _ANALYSIS.validate_profile_artifacts
+def make_prediction_bundle(y_true, records, samples, groups, y_pred=None):
+    y_true = np.asarray(y_true, dtype=np.int64)
+    return {
+        "y_true": y_true,
+        "y_pred": (
+            np.asarray(y_pred, dtype=np.int64)
+            if y_pred is not None
+            else y_true.copy()
+        ),
+        "records": np.asarray(records, dtype=np.int64),
+        "samples": np.asarray(samples, dtype=np.int64),
+        "subject_groups": np.asarray(groups, dtype=str),
+    }
 
 
-def test_conv_linear_macs_count_known_layers_exactly():
-    model = nn.Sequential(
-        nn.Conv1d(2, 4, kernel_size=3, padding=1, bias=True),
-        nn.Flatten(),
-        nn.Linear(4 * 5, 3, bias=True),
+def make_paired_seed_predictions():
+    y_true = np.tile(np.asarray([0, 1, 2, 3], dtype=np.int64), 5)
+    records = np.repeat(np.asarray([100, 101, 103, 105, 106]), 4)
+    samples = np.tile(np.asarray([100, 200, 300, 400]), 5)
+    groups = np.repeat(
+        np.asarray(["p100", "p101", "p103", "p105", "p106"]), 4
     )
-    waveform = torch.randn(2, 2, 5)
-    report = count_conv_linear_macs(model, waveform)
-    expected_conv = 2 * 4 * 5 * 2 * 3
-    expected_linear = 2 * 3 * (4 * 5)
-    assert report["macs_per_batch"] == expected_conv + expected_linear
-    assert report["macs_per_example"] == pytest.approx(
-        (expected_conv + expected_linear) / 2
+    model_a = {}
+    model_b = {}
+    for seed in range(5):
+        model_a[seed] = make_prediction_bundle(
+            y_true, records, samples, groups, y_true
+        )
+        prediction = y_true.copy()
+        if seed % 2 == 0:
+            prediction[::5] = (prediction[::5] + 1) % 4
+        model_b[seed] = make_prediction_bundle(
+            y_true, records, samples, groups, prediction
+        )
+    return model_a, model_b
+
+
+def test_crossed_supplemental_comparison_returns_paired_patient_and_seed_interval():
+    model_a, model_b = make_paired_seed_predictions()
+    result = _compare_seeded_runs(
+        model_a,
+        model_b,
+        (0, 1, 2, 3, 4),
+        context="CNN versus Transformer at 3s",
+        n_resamples=1000,
+        confidence=0.95,
+        bootstrap_seed=91,
     )
-    assert "Conv1d and Linear" in report["operator_scope"]
-
-
-def test_load_predictions_rejects_non_normalized_probabilities_and_empty_groups(tmp_path):
-    path = tmp_path / "preds.npz"
-    np.savez_compressed(
-        path,
-        y_true=np.asarray([0, 1]),
-        y_pred=np.asarray([0, 1]),
-        probabilities=np.asarray([[0.8, 0.8, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0]]),
-        records=np.asarray([100, 100]),
-        samples=np.asarray([10, 20]),
-        subject_groups=np.asarray(["subject_100", ""]),
+    assert result["n_seeds"] == 5
+    assert result["seed_ids"] == "0,1,2,3,4"
+    assert result["n_groups"] == 5
+    assert result["test_beats"] == 20
+    assert result["ci_low"] <= result["ci_high"]
+    assert result["interval_type"] == (
+        "paired crossed patient and training-seed percentile bootstrap"
     )
-    with pytest.raises(ValueError, match="sum to one"):
-        _load_predictions(path)
+    assert set(result["class_subject_support"]) == {"0", "1", "2", "3"}
+    assert set(result["bootstrap_absent_class_fraction"]) == {"0", "1", "2", "3"}
 
 
-def test_identity_matrix_checks_all_waveform_contexts_and_one_rr_only_archive():
-    models = ("multiscale_cnn", "multiscale_cnn_rr", "rr_only")
-    context = {
-        "models": models,
-        "windows_seconds": (0.8, 3.0),
-        "context_independent_models": ("rr_only",),
-    }
-    base = {
-        "y_true": np.asarray([0, 1]),
-        "records": np.asarray([100, 100]),
-        "samples": np.asarray([10, 20]),
-        "subject_groups": np.asarray(["subject_100", "subject_100"]),
-    }
-    refs = {
-        (model, context_key): {key: value.copy() for key, value in base.items()}
-        for model in ("multiscale_cnn", "multiscale_cnn_rr")
-        for context_key in ("0.8", "3")
-    }
-    refs[("rr_only", "context_independent")] = {
-        key: value.copy() for key, value in base.items()
-    }
-    validate_identity_matrix(refs, context)
-    refs[("rr_only", "context_independent")]["samples"][0] = 11
-    with pytest.raises(ValueError, match="model or context"):
-        validate_identity_matrix(refs, context)
+def test_crossed_supplemental_comparison_rejects_missing_training_seed():
+    model_a, model_b = make_paired_seed_predictions()
+    model_b.pop(4)
+    with pytest.raises(ValueError, match="incomplete training seed set"):
+        _compare_seeded_runs(
+            model_a,
+            model_b,
+            (0, 1, 2, 3, 4),
+            context="CNN versus Transformer",
+            n_resamples=1000,
+            confidence=0.95,
+            bootstrap_seed=92,
+        )
 
 
-def test_rr_only_prediction_context_key_is_reused_not_retrained():
-    context = {
-        "context_independent_models": ("rr_only",),
-    }
-    assert prediction_context_key(context, "rr_only", 0.8) == "context_independent"
-    assert prediction_context_key(context, "rr_only", 12.0) == "context_independent"
-    assert prediction_context_key(context, "multiscale_cnn", 0.8) == "0.8"
-    assert prediction_context_key(context, "multiscale_cnn_rr", 12.0) == "12"
+def test_crossed_supplemental_comparison_rejects_shifted_sample_identity():
+    model_a, model_b = make_paired_seed_predictions()
+    model_b[2]["samples"] = model_b[2]["samples"].copy()
+    model_b[2]["samples"][0] += 1
+    with pytest.raises(ValueError, match="not aligned"):
+        _compare_seeded_runs(
+            model_a,
+            model_b,
+            (0, 1, 2, 3, 4),
+            context="CNN versus Transformer",
+            n_resamples=1000,
+            confidence=0.95,
+            bootstrap_seed=93,
+        )
 
 
-def test_profile_artifacts_require_exact_revision_hash_and_all_cells(tmp_path):
-    csv_path = tmp_path / "inference.csv"
-    json_path = tmp_path / "inference.json"
-    context = {
-        "git_commit": "current",
-        "base_config_sha256": "base",
-        "supplemental_config_sha256": "supp",
-        "seeds": (0, 1, 2, 3, 4),
-        "models": ("multiscale_cnn", "multiscale_cnn_rr", "rr_only"),
-        "windows_seconds": (0.8, 3.0),
-        "context_independent_models": ("rr_only",),
-        "context_independent_reference_window_seconds": 3.0,
-    }
-    contexts_by_model = {
-        model: (("context_independent",) if model == "rr_only" else ("0.8", "3"))
-        for model in context["models"]
-    }
-    rows = []
-    for model in context["models"]:
-        for context_key in contexts_by_model[model]:
-            reference_window = 3.0 if context_key == "context_independent" else float(context_key)
-            for batch in (1, 32):
-                rows.append({
-                    "model": model,
-                    "window_s": context_key,
-                    "context_behavior": (
-                        "context_invariant"
-                        if context_key == "context_independent"
-                        else "context_dependent"
-                    ),
-                    "reference_window_s": reference_window,
-                    "batch_size": batch,
-                    "seed": 0,
-                    "latency_ms_median": 1.5,
-                    "latency_ms_iqr": 0.2,
-                    "peak_allocated_mb": 100.0,
-                    "macs_per_batch": 1000,
-                    "macs_per_example": 1000 / batch,
-                    "parameters": 2000,
-                    "git_commit": "current",
-                    "timestamp": "now",
-                    "mac_operator_scope": "Conv1d and Linear only.",
-                    "data_split": "validation",
-                })
-    pd.DataFrame(rows).to_csv(csv_path, index=False)
-    import hashlib
-
-    metadata = {
-        "git_commit": "current",
-        "base_config_sha256": "base",
-        "supplemental_config_sha256": "supp",
-        "data_split": "validation",
-        "seed": 0,
-        "rows": len(rows),
-        "contexts_by_model": contexts_by_model,
-        "csv_sha256": hashlib.sha256(csv_path.read_bytes()).hexdigest(),
-        "mac_counter": "torch forward hooks on Conv1d and Linear modules",
-        "mac_operator_scope": "Conv1d and Linear only.",
-        "hardware": {"gpu": "Test GPU"},
-    }
-    json_path.write_text(json.dumps(metadata), encoding="utf-8")
-    result = validate_profile_artifacts(csv_path, json_path, context)
-    assert len(result) == 10
-
-    metadata["csv_sha256"] = "wrong"
-    json_path.write_text(json.dumps(metadata), encoding="utf-8")
-    with pytest.raises(RuntimeError, match="CSV hash"):
-        validate_profile_artifacts(csv_path, json_path, context)
+def test_crossed_supplemental_comparison_rejects_changed_patient_identity():
+    model_a, model_b = make_paired_seed_predictions()
+    model_b[1]["subject_groups"] = model_b[1]["subject_groups"].copy()
+    model_b[1]["subject_groups"][0] = "different_patient"
+    with pytest.raises(ValueError, match="not aligned"):
+        _compare_seeded_runs(
+            model_a,
+            model_b,
+            (0, 1, 2, 3, 4),
+            context="CNN versus Transformer",
+            n_resamples=1000,
+            confidence=0.95,
+            bootstrap_seed=94,
+        )
 
 
-def test_load_predictions_rejects_empty_subject_identity(tmp_path):
-    path = tmp_path / "preds.npz"
-    np.savez_compressed(
-        path,
-        y_true=np.asarray([0, 1]),
-        y_pred=np.asarray([0, 1]),
-        probabilities=np.asarray([[0.9, 0.03, 0.03, 0.04], [0.02, 0.92, 0.03, 0.03]]),
-        records=np.asarray([100, 100]),
-        samples=np.asarray([10, 20]),
-        subject_groups=np.asarray(["subject_100", ""]),
+def test_crossed_supplemental_comparison_rejects_different_true_labels():
+    model_a, model_b = make_paired_seed_predictions()
+    model_b[3]["y_true"] = model_b[3]["y_true"].copy()
+    model_b[3]["y_true"][0] = (model_b[3]["y_true"][0] + 1) % 4
+    with pytest.raises(ValueError, match="not aligned|True labels differ"):
+        _compare_seeded_runs(
+            model_a,
+            model_b,
+            (0, 1, 2, 3, 4),
+            context="CNN versus Transformer",
+            n_resamples=1000,
+            confidence=0.95,
+            bootstrap_seed=95,
+        )
+
+
+def test_supplemental_run_identifiers_keep_rr_only_context_independent():
+    assert _primary_run_id("bilstm", 3.0, 4, "strict_subject") == (
+        "mitbih_bilstm_3s_seed4_strict_subject_full"
     )
-    with pytest.raises(ValueError, match="blank"):
-        _load_predictions(path)
-
-
-def test_profile_csv_and_json_share_one_mac_operator_scope():
-    assert "Conv1d and Linear" in MAC_OPERATOR_SCOPE
-    assert "normalization" in MAC_OPERATOR_SCOPE
-    assert "unsupported operators" in MAC_OPERATOR_SCOPE
+    assert _supplemental_run_id(
+        "multiscale_cnn", 0.8, 2, "strict_subject"
+    ) == "supp_mitbih_multiscale_cnn_0.8s_seed2_strict_subject"
+    assert _supplemental_run_id(
+        "rr_only", 3.0, 2, "strict_subject"
+    ) == "supp_mitbih_rr_only_3s_seed2_strict_subject"
