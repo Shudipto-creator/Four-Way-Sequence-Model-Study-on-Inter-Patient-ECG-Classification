@@ -11,6 +11,8 @@ from ecgstudy.supplemental import (
     build_supplemental_loader,
     build_supplemental_model_for_context,
     load_supplemental_context,
+    supplemental_context_keys,
+    supplemental_reference_window,
     read_supplemental_gate,
     supplemental_capacity_inventory,
     write_supplemental_gate,
@@ -45,8 +47,22 @@ def main() -> None:
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     measurements = {name: {} for name in context["models"]}
 
-    for window in context["windows_seconds"]:
-        for model_name in context["models"]:
+    contexts_by_model = {
+        model_name: supplemental_context_keys(context, model_name)
+        for model_name in context["models"]
+    }
+    loader_windows_by_model = {
+        model_name: {
+            key: supplemental_reference_window(context, model_name, key)
+            for key in contexts_by_model[model_name]
+        }
+        for model_name in context["models"]
+    }
+    measurements = {name: {} for name in context["models"]}
+
+    for model_name in context["models"]:
+        for context_key in contexts_by_model[model_name]:
+            window = loader_windows_by_model[model_name][context_key]
             set_seed(seed)
             train_ds = build_supplemental_dataset(
                 context, model_name, "train", window
@@ -73,7 +89,15 @@ def main() -> None:
                 "trainable_parameters": inventory[model_name]["trainable_parameters"],
                 "uses_waveform": inventory[model_name]["uses_waveform"],
                 "uses_rr_features": inventory[model_name]["uses_rr_features"],
-                "window_seconds": float(window),
+                "window_seconds": (
+                    None if context_key == "context_independent" else float(window)
+                ),
+                "context_key": context_key,
+                "context_behavior": (
+                    "context_invariant"
+                    if context_key == "context_independent"
+                    else "context_dependent"
+                ),
                 "seed": seed,
             }
             if device.type == "cuda":
@@ -121,8 +145,8 @@ def main() -> None:
                     "reason": str(exc).splitlines()[0][:500],
                     "peak_allocated_mb": None,
                 })
-            measurements[model_name][str(float(window))] = result
-            print(model_name, window, result)
+            measurements[model_name][context_key] = result
+            print(model_name, context_key, result)
             del model
             if "trainer" in locals():
                 del trainer
@@ -132,6 +156,16 @@ def main() -> None:
         "timestamp": utc_timestamp(),
         "windows_seconds": list(context["windows_seconds"]),
         "models": list(context["models"]),
+        "contexts_by_model": contexts_by_model,
+        "loader_windows_by_model": loader_windows_by_model,
+        "learning_rate_selection_key_by_model": {
+            name: (
+                "context_independent"
+                if name in context["context_independent_models"]
+                else format(float(context["supplemental_config"]["learning_rate_selection_window_seconds"]), "g")
+            )
+            for name in context["models"]
+        },
         "seed": seed,
         "maximum_epochs_assumed": int(train_cfg["max_epochs"]),
         "effective_batch_size": effective_batch,
@@ -147,9 +181,10 @@ def main() -> None:
         "test_records_touched": False,
         "hardware": get_hardware_info(),
         "notes": (
-            "One full training and validation epoch was measured for every supplemental "
-            "model and registered context length. A human must review the measured GPU "
-            "memory and runtime before the separate compute approval is written."
+            "One full training and validation epoch was measured for every unique fitted "
+            "supplemental condition. RR only is measured once because it receives no waveform "
+            "and is context invariant. A human must review measured GPU memory and runtime "
+            "before separate compute approval is written."
         ),
     }
     path = write_supplemental_gate(context, "G4_compute", report)

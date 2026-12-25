@@ -125,6 +125,11 @@ def main() -> None:
                 "rr_features": model_name != "multiscale_cnn",
                 "waveform_loaded": model_name != "rr_only",
             },
+            "context_behavior": (
+                "context_invariant"
+                if model_name in context["context_independent_models"]
+                else "context_dependent"
+            ),
             "train_records_only": sorted({
                 int(value) for value in full_dataset.frame["record"].tolist()
             }),

@@ -13,33 +13,41 @@ from ecgstudy.utils import utc_timestamp
 
 
 def calculate_supplemental_upper_bounds(report: dict, max_epochs: int, seed_count: int, lr_count: int) -> dict:
-    windows = tuple(float(value) for value in report["windows_seconds"])
     models = tuple(report["models"])
     cells = report["window_measurements"]
+    contexts_by_model = report.get("contexts_by_model", {})
+    selection_keys = report.get("learning_rate_selection_key_by_model", {})
+    if set(contexts_by_model) != set(models) or set(selection_keys) != set(models):
+        raise ValueError("G4 report lacks per model context keys or learning rate timing keys.")
     estimates = {}
     main_seconds = 0.0
     for model_name in models:
-        for window in windows:
-            measurement = cells[model_name].get(str(float(window)))
+        context_keys = tuple(contexts_by_model[model_name])
+        if not context_keys:
+            raise ValueError(f"G4 has no measured contexts for {model_name}.")
+        if set(cells.get(model_name, {})) != set(context_keys):
+            raise ValueError(f"G4 measured context cells do not match the registered contexts for {model_name}.")
+        for context_key in context_keys:
+            measurement = cells[model_name].get(context_key)
             if not isinstance(measurement, dict) or measurement.get("status") != "completed":
-                raise ValueError(f"Missing completed G4 timing for {model_name} at {window:g}s.")
+                raise ValueError(f"Missing completed G4 timing for {model_name} at {context_key}.")
             epoch_seconds = float(measurement.get("epoch_time_s", 0.0))
             if not np.isfinite(epoch_seconds) or epoch_seconds <= 0:
-                raise ValueError(f"Invalid G4 epoch time for {model_name} at {window:g}s.")
+                raise ValueError(f"Invalid G4 epoch time for {model_name} at {context_key}.")
             peak_memory = measurement.get("peak_allocated_mb")
             if peak_memory is None or not np.isfinite(float(peak_memory)) or float(peak_memory) <= 0:
-                raise ValueError(f"Missing GPU memory measurement for {model_name} at {window:g}s.")
+                raise ValueError(f"Missing GPU memory measurement for {model_name} at {context_key}.")
             cell_seconds = epoch_seconds * int(max_epochs) * int(seed_count)
-            estimates[f"{model_name}_{window:g}s"] = cell_seconds
+            estimates[f"{model_name}_{context_key}"] = cell_seconds
             main_seconds += cell_seconds
 
-    selection_window = report.get("learning_rate_selection_window_seconds", 3.0)
     selection_seconds = 0.0
     for model_name in models:
-        measurement = cells[model_name].get(str(float(selection_window)))
-        if measurement is None:
+        selection_key = str(selection_keys[model_name])
+        measurement = cells[model_name].get(selection_key)
+        if not isinstance(measurement, dict) or measurement.get("status") != "completed":
             raise ValueError(
-                f"Missing learning rate selection timing window {selection_window:g}s for {model_name}."
+                f"Missing learning rate selection timing cell {selection_key} for {model_name}."
             )
         selection_seconds += float(measurement["epoch_time_s"]) * max_epochs * lr_count
     return {
