@@ -122,3 +122,73 @@ def test_crossed_bootstrap_requires_matched_seed_sets():
         cluster_seed_bootstrap_paired_macro_f1(
             y, {0: y}, {1: y}, groups, n_resamples=10
         )
+
+
+from ecgstudy.stats import cluster_seed_bootstrap_paired_accuracy_multiway
+
+
+def test_crossed_probe_bootstrap_resamples_patients_and_paired_training_seeds():
+    y = np.asarray([0, 1, 0, 1, 0, 1, 0, 1], dtype=np.int64)
+    key_groups = np.asarray(["k1", "k1", "k2", "k2", "k3", "k3", "k4", "k4"])
+    filler_groups = np.asarray(["f1", "f2", "f1", "f2", "f1", "f2", "f1", "f2"])
+    predictions_a = {seed: y.copy() for seed in (0, 1, 2, 3, 4)}
+    predictions_b = {
+        0: y.copy(),
+        1: np.zeros_like(y),
+        2: np.ones_like(y),
+        3: np.where(y == 0, 1, 0),
+        4: y.copy(),
+    }
+    result = cluster_seed_bootstrap_paired_accuracy_multiway(
+        y, predictions_a, predictions_b, key_groups, filler_groups,
+        n_resamples=500, confidence=0.95, seed=23,
+    )
+    assert result["estimate_a"] == pytest.approx(1.0)
+    assert result["estimate_b"] == pytest.approx(0.6)
+    assert result["n_key_groups"] == 4
+    assert result["n_filler_groups"] == 2
+    assert result["n_patient_nodes"] == 6
+    assert result["n_seeds"] == 5
+    assert result["seed_ids"] == "0,1,2,3,4"
+    assert result["n_resamples"] == 500
+    assert result["confidence"] == pytest.approx(0.95)
+    assert result["interval_type"] == "paired crossed dyadic-patient and training-seed percentile bootstrap"
+    assert result["ci_low"] < result["ci_high"]
+
+
+def test_crossed_probe_bootstrap_is_reproducible():
+    y = np.asarray([0, 1, 0, 1, 0, 1, 0, 1], dtype=np.int64)
+    keys = np.asarray(["k1", "k1", "k2", "k2", "k3", "k3", "k4", "k4"])
+    fillers = np.asarray(["f1", "f2", "f1", "f2", "f1", "f2", "f1", "f2"])
+    predictions_a = {seed: y.copy() for seed in (0, 1, 2)}
+    predictions_b = {seed: np.zeros_like(y) for seed in (0, 1, 2)}
+    first = cluster_seed_bootstrap_paired_accuracy_multiway(
+        y, predictions_a, predictions_b, keys, fillers,
+        n_resamples=200, seed=19,
+    )
+    second = cluster_seed_bootstrap_paired_accuracy_multiway(
+        y, predictions_a, predictions_b, keys, fillers,
+        n_resamples=200, seed=19,
+    )
+    assert first == second
+
+
+def test_crossed_probe_bootstrap_rejects_shared_key_and_filler_patient():
+    y = np.asarray([0, 1, 0, 1], dtype=np.int64)
+    keys = np.asarray(["a", "a", "b", "b"])
+    fillers = np.asarray(["a", "c", "c", "d"])
+    predictions = {0: y.copy(), 1: y.copy()}
+    with pytest.raises(ValueError, match="must be distinct"):
+        cluster_seed_bootstrap_paired_accuracy_multiway(
+            y, predictions, predictions, keys, fillers, n_resamples=20,
+        )
+
+
+def test_crossed_probe_bootstrap_rejects_unpaired_seeds():
+    y = np.asarray([0, 1, 0, 1], dtype=np.int64)
+    keys = np.asarray(["a", "a", "b", "b"])
+    fillers = np.asarray(["c", "d", "c", "d"])
+    with pytest.raises(ValueError, match="same non-empty seed set"):
+        cluster_seed_bootstrap_paired_accuracy_multiway(
+            y, {0: y}, {1: y}, keys, fillers, n_resamples=20,
+        )

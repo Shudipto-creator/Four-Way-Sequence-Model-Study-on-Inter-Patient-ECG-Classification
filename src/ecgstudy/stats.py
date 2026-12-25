@@ -647,3 +647,121 @@ def cluster_seed_bootstrap_paired_macro_f1(
         },
         "interval_type": "paired crossed patient and training-seed percentile bootstrap",
     }
+
+
+def cluster_seed_bootstrap_paired_accuracy_multiway(
+    y_true,
+    predictions_a: dict,
+    predictions_b: dict,
+    key_groups,
+    filler_groups,
+    n_resamples: int = 2000,
+    confidence: float = 0.95,
+    seed: int = 0,
+) -> dict:
+    """Paired crossed bootstrap over dyadic patient nodes and training seeds.
+
+    A single patient multiplicity is shared across KEY and filler roles.
+    Training seeds are resampled as paired blocks, so both models receive
+    identical patient nodes and identical sampled seeds in every replicate.
+    """
+    y_true = np.asarray(y_true, dtype=np.int64)
+    key_groups = np.asarray(key_groups, dtype=str)
+    filler_groups = np.asarray(filler_groups, dtype=str)
+    if (
+        y_true.ndim != 1
+        or key_groups.shape != y_true.shape
+        or filler_groups.shape != y_true.shape
+    ):
+        raise ValueError("Targets and both patient group arrays must align")
+    if set(predictions_a) != set(predictions_b) or not predictions_a:
+        raise ValueError("Both models must have predictions for the same non-empty seed set")
+    if np.any(key_groups == filler_groups):
+        raise ValueError("KEY and filler subjects must be distinct for every probe sequence")
+    if np.unique(key_groups).size < 2 or np.unique(filler_groups).size < 2:
+        raise ValueError("At least two KEY and two filler donor patients are required")
+    if n_resamples < 1 or not 0.0 < confidence < 1.0:
+        raise ValueError("Require positive resamples and confidence strictly between 0 and 1")
+
+    seeds = sorted(predictions_a)
+    pred_a, pred_b = {}, {}
+    for run_seed in seeds:
+        pred_a[run_seed] = np.asarray(predictions_a[run_seed], dtype=np.int64)
+        pred_b[run_seed] = np.asarray(predictions_b[run_seed], dtype=np.int64)
+        if pred_a[run_seed].shape != y_true.shape or pred_b[run_seed].shape != y_true.shape:
+            raise ValueError(f"Prediction shape mismatch for seed {run_seed}")
+
+    all_subjects, combined_inverse = np.unique(
+        np.concatenate([key_groups, filler_groups]), return_inverse=True
+    )
+    key_inverse = combined_inverse[:len(key_groups)]
+    filler_inverse = combined_inverse[len(key_groups):]
+    correct_a = {
+        run_seed: (pred_a[run_seed] == y_true).astype(np.float64)
+        for run_seed in seeds
+    }
+    correct_b = {
+        run_seed: (pred_b[run_seed] == y_true).astype(np.float64)
+        for run_seed in seeds
+    }
+    point_a = float(np.mean([
+        np.mean(correct_a[run_seed]) for run_seed in seeds
+    ]))
+    point_b = float(np.mean([
+        np.mean(correct_b[run_seed]) for run_seed in seeds
+    ]))
+
+    rng = np.random.default_rng(seed)
+    differences = np.empty(n_resamples, dtype=np.float64)
+    for iteration in range(n_resamples):
+        denominator = 0.0
+        weights = None
+        for _attempt in range(100):
+            sampled_subjects = rng.choice(
+                all_subjects.size, size=all_subjects.size, replace=True
+            )
+            subject_counts = np.bincount(
+                sampled_subjects, minlength=all_subjects.size
+            ).astype(np.float64)
+            candidate_weights = (
+                subject_counts[key_inverse] * subject_counts[filler_inverse]
+            )
+            denominator = float(candidate_weights.sum())
+            if denominator > 0:
+                weights = candidate_weights
+                break
+        if weights is None or denominator <= 0:
+            raise RuntimeError(
+                "Two-way bootstrap repeatedly sampled no observed KEY/filler pairs."
+            )
+
+        sampled_seeds = rng.choice(seeds, size=len(seeds), replace=True)
+        score_a = np.mean([
+            np.sum(weights * correct_a[run_seed]) / denominator
+            for run_seed in sampled_seeds
+        ])
+        score_b = np.mean([
+            np.sum(weights * correct_b[run_seed]) / denominator
+            for run_seed in sampled_seeds
+        ])
+        differences[iteration] = score_a - score_b
+
+    alpha = 1.0 - confidence
+    low, high = np.quantile(
+        differences, [alpha / 2.0, 1.0 - alpha / 2.0]
+    )
+    return {
+        "estimate_a": point_a,
+        "estimate_b": point_b,
+        "difference": point_a - point_b,
+        "ci_low": float(low),
+        "ci_high": float(high),
+        "n_key_groups": int(np.unique(key_groups).size),
+        "n_filler_groups": int(np.unique(filler_groups).size),
+        "n_patient_nodes": int(all_subjects.size),
+        "seed_ids": ",".join(str(int(value)) for value in seeds),
+        "n_seeds": int(len(seeds)),
+        "n_resamples": int(n_resamples),
+        "confidence": float(confidence),
+        "interval_type": "paired crossed dyadic-patient and training-seed percentile bootstrap",
+    }

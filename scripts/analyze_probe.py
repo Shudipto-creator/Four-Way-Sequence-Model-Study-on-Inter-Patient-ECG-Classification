@@ -135,7 +135,7 @@ def main():
                 )
                 predictions_a[run_seed] = output_a["y_pred"].astype(np.int64)
                 predictions_b[run_seed] = output_b["y_pred"].astype(np.int64)
-            result = cluster_bootstrap_seed_averaged_paired_accuracy_multiway(
+            result = cluster_seed_bootstrap_paired_accuracy_multiway(
                 anchor["y_true"].astype(np.int64),
                 predictions_a,
                 predictions_b,
@@ -226,9 +226,9 @@ def main():
     )
     print(
         f"Saved {len(frame)} paired sequence comparisons. "
-        "Each interval uses a dyadic patient node bootstrap. Shared patient multiplicities "
-        "are applied across KEY and filler roles, with paired weights for both models "
-        "and all matched seeds."
+        "Each pairwise interval uses a crossed dyadic patient and training-seed bootstrap. "
+        "Shared patient multiplicities are applied across KEY and filler roles, and the "
+        "same resampled seed IDs are used for both models."
     )
 
 
