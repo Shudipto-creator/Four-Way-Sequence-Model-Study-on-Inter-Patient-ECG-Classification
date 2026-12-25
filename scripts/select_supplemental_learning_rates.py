@@ -1,168 +1,155 @@
-"""Select separate supplemental learning rates using only the fixed validation split."""
+"""Select validation only learning rates for the three supplemental ECG controls."""
 from __future__ import annotations
 
 import argparse
 import json
-import math
-from pathlib import Path
 
-from ecgstudy.experiment import validate_g1_data_approval
 from ecgstudy.models.supplemental import build_supplemental_model
 from ecgstudy.supplemental import (
     SUPPLEMENTAL_MODEL_NAMES,
-    build_supplemental_datasets,
-    build_supplemental_loaders,
-    load_supplemental_gates,
-    validate_rr_feature_artifacts,
+    build_supplemental_dataset,
+    build_supplemental_loader,
+    build_supplemental_model_for_context,
+    load_supplemental_context,
+    read_supplemental_gate,
+    validate_supplemental_learning_rate_payload,
+    write_supplemental_gate,
 )
-from ecgstudy.train import Trainer
-from ecgstudy.utils import (
-    get_git_commit,
-    get_hardware_info,
-    load_yaml,
-    set_seed,
-    sha256_file,
-    utc_timestamp,
-    write_json_atomic,
-)
+from ecgstudy.train import Trainer, inverse_frequency_weights
+from ecgstudy.utils import set_seed, utc_timestamp
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", default="configs/base.yaml")
-    parser.add_argument("--epochs", type=int, default=None)
-    parser.add_argument(
-        "--output",
-        default="configs/supplemental_learning_rates.json",
-    )
+    parser.add_argument("--supplemental-config", default="configs/supplemental.yaml")
     args = parser.parse_args()
 
-    config = load_yaml(args.config)
-    data_cfg = config["data"]["mitbih"]
-    primary_classes = tuple(data_cfg["primary_classes"])
-    if primary_classes != ("N", "S", "V", "F"):
-        raise ValueError("Supplemental learning rate selection requires the N, S, V, F task.")
-    training_cfg = config["training"]
-    maximum_epochs = int(training_cfg["max_epochs"])
-    epochs = maximum_epochs if args.epochs is None else int(args.epochs)
-    if epochs != maximum_epochs:
-        raise ValueError(
-            "Supplemental learning rate selection must use the configured maximum epoch budget."
-        )
-    if epochs < 1:
-        raise ValueError("The learning rate selection epoch budget must be positive.")
-
-    grid = [float(value) for value in training_cfg["learning_rate_grid"]]
-    if (
-        len(grid) < 2
-        or len(grid) != len(set(grid))
-        or any(not math.isfinite(value) or value <= 0 for value in grid)
-    ):
-        raise ValueError("The learning rate grid must contain unique positive finite values.")
-
-    protocol = str(config.get("protocol", "strict_subject"))
-    processed_root = Path(config["paths"]["processed_data"])
-    index_path = processed_root / f"mitbih_index_{protocol}.csv"
-    validate_g1_data_approval(args.config, config, index_path)
-    rr_artifacts = validate_rr_feature_artifacts(args.config, config, index_path)
-    g5, g5_path, g5_sha256 = load_supplemental_gates(
-        args.config, config, rr_artifacts, require_approved=True
+    context = load_supplemental_context(
+        args.config, args.supplemental_config, require_g1=True, require_rr=True
     )
-    if g5["models"].keys() != set(SUPPLEMENTAL_MODEL_NAMES):
-        raise RuntimeError("G5 does not contain the required three learning rate reference timings.")
+    read_supplemental_gate(context, "G2_capacity", expected_status="PASS")
+    read_supplemental_gate(context, "G3_overfit", expected_status="PASS")
+    read_supplemental_gate(
+        context, "G4_approval",
+        expected_status="approved_after_measured_budget_review",
+    )
 
-    selection_seed = int(training_cfg.get("supplemental_learning_rate_selection_seed", 0))
+    base = context["base_config"]
+    training = base["training"]
+    selection_window = float(
+        context["supplemental_config"]["learning_rate_selection_window_seconds"]
+    )
+    selection_seed = int(context["learning_rate_selection_seed"])
+    max_epochs = int(training["max_epochs"])
+    patience = int(training["early_stopping_patience"])
+    grid = list(context["learning_rate_grid"])
     output = {
-        "gate": "G6",
         "status": "validation_selected",
-        "selected_at_utc": utc_timestamp(),
-        "git_commit": get_git_commit(),
-        "config_path": str(args.config),
-        "config_sha256": sha256_file(args.config),
-        "protocol": protocol,
-        "primary_classes": list(primary_classes),
-        "window_seconds": 3.0,
-        "seed": selection_seed,
-        "epochs_requested": epochs,
+        "timestamp": utc_timestamp(),
+        "git_commit": context["git_commit"],
+        "base_config_sha256": context["base_config_sha256"],
+        "supplemental_config_sha256": context["supplemental_config_sha256"],
+        "selection_window_seconds": selection_window,
+        "selection_seed": selection_seed,
         "learning_rate_grid": grid,
-        "g5_report": str(g5_path),
-        "g5_report_sha256": g5_sha256,
-        "rr_feature_metadata_sha256": rr_artifacts["metadata_sha256"],
-        "hardware": get_hardware_info(),
-        "selection_rule": (
-            "Highest validation macro F1 over N, S, V, F; exact ties prefer lower learning rate."
-        ),
+        "validation_only": True,
         "test_records_touched": False,
+        "contexts_by_model": {
+            name: list(__import__("ecgstudy.supplemental", fromlist=["supplemental_context_keys"]).supplemental_context_keys(context, name))
+            for name in context["models"]
+        },
+        "selection_loader_window_seconds": {
+            name: selection_window for name in context["models"]
+        },
+        "selection_rule": (
+            "Choose highest validation macro F1 across N, S, V, F; exact ties choose "
+            "the numerically lower learning rate."
+        ),
+        "max_epochs": max_epochs,
+        "early_stopping_patience": patience,
         "models": {},
     }
 
-    for model_name in SUPPLEMENTAL_MODEL_NAMES:
-        datasets, _input_metadata = build_supplemental_datasets(
-            config, index_path, rr_artifacts, model_name, 3.0,
-            split_names=("train", "validation"),
+    for model_name in context["models"]:
+        train_dataset = build_supplemental_dataset(
+            context, model_name, "train", selection_window
         )
-        loaders, class_weights, loader_info = build_supplemental_loaders(
-            config, datasets, selection_seed
+        validation_dataset = build_supplemental_dataset(
+            context, model_name, "validation", selection_window
         )
-        best = None
+        train_loader = build_supplemental_loader(
+            train_dataset, base, shuffle=True, seed=selection_seed
+        )
+        validation_loader = build_supplemental_loader(
+            validation_dataset, base, shuffle=False, seed=selection_seed
+        )
+        class_weights = inverse_frequency_weights(
+            train_dataset.labels,
+            len(context["primary_classes"]),
+            float(training.get("class_weight_clip", 20.0)),
+            normal_cap=int(base["data"]["mitbih"].get("epoch_cap_n", 20000)),
+        )
+
         trials = []
         for learning_rate in grid:
             set_seed(selection_seed)
-            model = build_supplemental_model(
-                model_name, config, num_classes=len(primary_classes)
-            )
+            model = build_supplemental_model_for_context(context, model_name)
             trainer = Trainer(
                 model,
-                learning_rate=learning_rate,
-                weight_decay=float(training_cfg["weight_decay"]),
+                learning_rate=float(learning_rate),
+                weight_decay=float(training["weight_decay"]),
                 class_weights=class_weights,
-                gradient_clip=float(training_cfg["gradient_clip_norm"]),
-                accumulation_steps=loader_info["accumulation_steps"],
-                warmup_fraction=float(training_cfg["warmup_fraction"]),
-                precision=str(training_cfg.get("mixed_precision", "auto")),
+                gradient_clip=float(training["gradient_clip_norm"]),
+                accumulation_steps=max(
+                    1,
+                    int(
+                        (int(training.get("effective_batch_size", 128))
+                         + int(training.get("micro_batch_size", 32)) - 1)
+                        // int(training.get("micro_batch_size", 32))
+                    ),
+                ),
+                warmup_fraction=float(training["warmup_fraction"]),
+                precision=str(training.get("mixed_precision", "auto")),
             )
             fitted = trainer.fit(
-                loaders["train"],
-                loaders["validation"],
-                epochs=epochs,
-                patience=int(training_cfg["early_stopping_patience"]),
+                train_loader,
+                validation_loader,
+                epochs=max_epochs,
+                patience=patience,
                 checkpoint_path=None,
             )
-            trial = {
-                "learning_rate": learning_rate,
+            trials.append({
+                "learning_rate": float(learning_rate),
                 "best_validation_macro_f1": float(fitted["best_val_macro_f1"]),
                 "best_epoch": int(fitted["best_epoch"]),
                 "epochs_run": int(fitted["epochs_run"]),
-                "precision_mode": fitted["precision_mode"],
                 "mean_epoch_time_s": float(fitted["mean_epoch_time_s"]),
-            }
-            trials.append(trial)
-            if (
-                best is None
-                or trial["best_validation_macro_f1"] > best["best_validation_macro_f1"]
-                or (
-                    trial["best_validation_macro_f1"] == best["best_validation_macro_f1"]
-                    and trial["learning_rate"] < best["learning_rate"]
-                )
-            ):
-                best = trial
-            print(model_name, trial)
+                "precision_mode": fitted["precision_mode"],
+            })
+            print(model_name, trials[-1])
+            del model, trainer
 
-        best = dict(best)
-        best["trials"] = trials
-        best["loader"] = loader_info
-        output["models"][model_name] = best
+        best_score = max(item["best_validation_macro_f1"] for item in trials)
+        selected_lr = min(
+            item["learning_rate"]
+            for item in trials
+            if item["best_validation_macro_f1"] == best_score
+        )
+        output["models"][model_name] = {
+            "learning_rate": selected_lr,
+            "best_validation_macro_f1": best_score,
+            "trials": trials,
+        }
 
-    if set(output["models"]) != set(SUPPLEMENTAL_MODEL_NAMES):
-        raise RuntimeError("Supplemental learning rate selection did not cover all three controls.")
-    write_json_atomic(args.output, output)
+    selected = validate_supplemental_learning_rate_payload(context, output)
+    output["selected_learning_rates"] = selected
+    path = write_supplemental_gate(context, "G5_learning_rates", output)
     print(json.dumps({
         "status": output["status"],
-        "models": {
-            name: item["learning_rate"] for name, item in output["models"].items()
-        },
-        "test_records_touched": output["test_records_touched"],
-        "output": str(args.output),
+        "selected_learning_rates": selected,
+        "test_records_touched": False,
+        "gate": str(path),
     }, indent=2))
 
 
