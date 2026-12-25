@@ -117,3 +117,12 @@ No performance value, confidence interval, fitted slope, or figure derived from 
 **Decision.** Every run now stores a separate selected model capacity record with the exact model name, architectural variant, experiment tag, trainable parameter count, registered parameter count, trainable and registered parameter tensor counts, and active hybrid component inventory. The run ledger parameter field is populated from the same selected capacity record. The four-family parameter matching report remains a separate reference comparison and is not presented as the ablation capacity. Architectural variant and experiment tag are stored separately so a full model sensitivity run such as a changed local radius is not mislabeled as a different architectural ablation.
 
 **Effect.** This adds explicit provenance and reporting fields. It does not change model architecture, initialization, training, or predictions. Existing run metadata created before this amendment must not be described as having the new selected model capacity inventory.
+
+
+## Amendment A13, 2026-12-25: validate actual ablation capacity provenance before reporting
+
+**Issue.** The ablation analysis read parameter totals from the run ledger, but did not cross-check those values against the selected-model capacity record in each run's metadata. A malformed or stale metadata record could therefore remain unnoticed in a comparison table.
+
+**Decision.** Before calculating each full versus component ablation contrast, the analysis now requires selected-model capacity metadata and verifies the model name, architectural variant, absence of a sensitivity tag, trainable parameter count, registered parameter count, and exact active hybrid component inventory. The ledger parameter count must equal the selected model's recorded trainable count. Sensitivity sweeps such as local radius and summary token count remain separate from the registered component ablations.
+
+**Effect.** This is a reporting and provenance guard. It does not change model training or predictions. Earlier run metadata without the selected-model capacity record cannot be used in the revised ablation analysis.
