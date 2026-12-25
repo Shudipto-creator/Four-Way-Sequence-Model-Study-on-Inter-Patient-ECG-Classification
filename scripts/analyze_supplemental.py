@@ -78,6 +78,8 @@ def _load_primary_run(
     run_id = _primary_run_id(model_name, window, seed, protocol)
     metadata_path = results_root / "metadata" / f"{run_id}.json"
     metadata = _load_metadata(metadata_path, expected_commit, protocol)
+    if metadata.get("run_id") != run_id:
+        raise RuntimeError(f"Primary run metadata identity does not match {run_id}.")
     if metadata.get("base_config_sha256") != expected_config_sha256:
         raise RuntimeError(f"Primary run {run_id} uses a different base configuration.")
     predictions_path = results_root / "preds" / f"{run_id}.npz"
@@ -96,11 +98,22 @@ def _load_supplemental_run(
     expected_commit: str,
     expected_config_sha256: str,
     expected_rr_sha256: str,
+    expected_g5_sha256: str,
+    expected_learning_rates_sha256: str,
+    expected_g1_sha256: str,
 ) -> tuple[dict, str]:
     run_id = _supplemental_run_id(model_name, window, seed, protocol)
     run_directory = results_root / "supplemental" / "runs" / run_id
     metadata_path = run_directory / "metadata.json"
     metadata = _load_metadata(metadata_path, expected_commit, protocol)
+    if metadata.get("run_id") != run_id:
+        raise RuntimeError(f"Supplemental run metadata identity does not match {run_id}.")
+    if metadata.get("model") != model_name:
+        raise RuntimeError(f"Supplemental run {run_id} has the wrong model name.")
+    if int(metadata.get("seed", -1)) != int(seed):
+        raise RuntimeError(f"Supplemental run {run_id} has the wrong training seed.")
+    if not np.isclose(float(metadata.get("window_seconds", -1)), float(window)):
+        raise RuntimeError(f"Supplemental run {run_id} has the wrong reference window.")
     if metadata.get("config_sha256") != expected_config_sha256:
         raise RuntimeError(f"Supplemental run {run_id} uses a different base configuration.")
     if metadata.get("rr_feature_metadata_sha256") != expected_rr_sha256:
@@ -199,8 +212,28 @@ def build_supplemental_comparisons(
     if rr_metadata.get("config_sha256") != config_hash:
         raise RuntimeError("RR feature metadata belongs to a different configuration.")
     rr_hash = sha256_file(rr_metadata_path)
-
+    index_path = Path(config["paths"]["processed_data"]) / f"mitbih_index_{protocol}.csv"
+    from ecgstudy.experiment import validate_g1_data_approval
+    from ecgstudy.supplemental import (
+        load_supplemental_gates,
+        load_supplemental_learning_rates,
+        validate_rr_feature_artifacts,
+    )
+    validate_g1_data_approval(config_path, config, index_path)
+    rr_artifacts = validate_rr_feature_artifacts(config_path, config, index_path)
+    g5, _g5_path, g5_hash = load_supplemental_gates(
+        config_path, config, rr_artifacts, require_approved=True
+    )
     tier = str(tier)
+    if g5.get("approved_tier") != tier:
+        raise RuntimeError("Requested analysis tier differs from approved G5 supplemental tier.")
+    _learning_rate_data, learning_rate_hash = load_supplemental_learning_rates(
+        Path("configs/supplemental_learning_rates.json"),
+        config_path,
+        rr_artifacts,
+    )
+    g1_path = Path(config["paths"]["results"]) / "gates" / "G1_data_approval.json"
+    g1_hash = sha256_file(g1_path)
     if tier not in SUPPLEMENTAL_TIER_WINDOWS:
         raise ValueError(f"Unknown supplemental tier {tier!r}.")
     windows = tuple(SUPPLEMENTAL_TIER_WINDOWS[tier])
@@ -235,6 +268,7 @@ def build_supplemental_comparisons(
             result, digest = _load_supplemental_run(
                 results_root, model, window, run_seed, protocol,
                 expected_commit, config_hash, rr_hash,
+                g5_hash, learning_rate_hash, g1_hash,
             )
             values[run_seed] = result
             prediction_hashes[_supplemental_run_id(model, window, run_seed, protocol)] = digest

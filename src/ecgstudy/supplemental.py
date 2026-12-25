@@ -29,7 +29,7 @@ SUPPLEMENTAL_WINDOWS = (0.8, 3.0, 6.0, 12.0)
 SUPPLEMENTAL_TIER_WINDOWS = {
     "A": (0.8, 3.0, 6.0, 12.0),
     "B": (0.8, 3.0, 12.0),
-    "C": (0.8, 6.0),
+    "C": (0.8, 3.0, 6.0),
 }
 SUPPLEMENTAL_LEDGER_COLUMNS = [
     "run_id", "timestamp", "git_commit", "config_sha256",
