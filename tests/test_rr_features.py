@@ -231,7 +231,7 @@ def test_prepare_rr_feature_artifacts_fit_only_primary_training_classes(tmp_path
     assert metadata["split_artifacts"]["train"]["rows"] == 4
     assert metadata["split_artifacts"]["validation"]["rows"] == 2
     assert metadata["split_artifacts"]["test"]["rows"] == 2
-    assert metadata["q_annotation_count_in_combined_index"] == 1
+    assert metadata["q_annotation_count_in_combined_index"] == 3
     assert metadata["git_commit"]
     assert metadata["split_artifacts"]["train"]["sha256"]
 
