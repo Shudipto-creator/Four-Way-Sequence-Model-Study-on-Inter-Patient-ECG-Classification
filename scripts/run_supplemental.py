@@ -1,335 +1,364 @@
-"""Run the separate, gated three model supplemental benchmark matrix."""
+"""Run one isolated supplemental CNN or RR control condition."""
 from __future__ import annotations
 
 import argparse
 import csv
 import json
 import math
+import os
+import shutil
+import tempfile
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 import torch
+from torch.utils.data import DataLoader
 
-from ecgstudy.data.labels import AAMI_MACRO_CLASSES
+from ecgstudy.experiment import validate_g1_data_approval
 from ecgstudy.evaluate import evaluate_classifier, save_predictions
+from ecgstudy.models.supplemental import build_supplemental_model
 from ecgstudy.supplemental import (
-    build_supplemental_dataset,
-    build_supplemental_loader,
-    build_supplemental_model_for_context,
-    load_supplemental_context,
-    read_supplemental_gate,
-    supplemental_root,
-    validate_supplemental_learning_rate_payload,
-    supplemental_context_keys,
-    supplemental_reference_window,
+    SUPPLEMENTAL_LEDGER_COLUMNS,
+    SUPPLEMENTAL_MODEL_NAMES,
+    SUPPLEMENTAL_TIER_WINDOWS,
+    build_supplemental_datasets,
+    build_supplemental_loaders,
+    load_supplemental_gates,
+    load_supplemental_learning_rates,
+    validate_rr_feature_artifacts,
 )
-from ecgstudy.train import Trainer, inverse_frequency_weights
+from ecgstudy.train import Trainer
 from ecgstudy.utils import (
     append_csv_row,
+    get_git_commit,
     get_hardware_info,
+    load_yaml,
     set_seed,
+    sha256_file,
     utc_timestamp,
     write_json_atomic,
 )
 
 
-SUPPLEMENTAL_RUN_COLUMNS = [
-    "run_id", "timestamp", "git_commit", "protocol", "dataset", "task",
-    "model", "model_display_name", "architecture", "window_s", "context_behavior",
-    "sampling_rate_hz", "length_samples",
-    "tokens", "patch", "seed", "lr", "effective_batch", "params",
-    "epochs_run", "best_epoch", "val_macro_f1", "test_macro_f1_4",
-    "f1_N", "f1_S", "f1_V", "f1_F",
-    "prec_N", "prec_S", "prec_V", "prec_F",
-    "rec_N", "rec_S", "rec_V", "rec_F",
-    "support_N", "support_S", "support_V", "support_F",
-    "train_time_s", "epoch_time_s", "train_epoch_time_s",
-    "train_samples_per_epoch", "train_throughput_sps",
-    "gpu", "precision_mode", "uses_waveform", "uses_rr_features",
-    "rr_deployment_status", "rr_feature_metadata_sha256",
-    "base_config_sha256", "supplemental_config_sha256",
-]
+def _run_id(model_name: str, window: float, seed: int, protocol: str) -> str:
+    return (
+        f"supp_mitbih_{model_name}_{window:g}s_seed{int(seed)}_{protocol}"
+    )
 
 
-def _artifact_paths(root: Path, run_id: str) -> dict[str, Path]:
+def _ledger_path(results_root: Path) -> Path:
+    return results_root / "supplemental" / "runs.csv"
+
+
+def _ensure_ledger_row(ledger_path: Path, row: dict) -> None:
+    existing = set()
+    if ledger_path.is_file():
+        with ledger_path.open("r", encoding="utf-8", newline="") as handle:
+            for item in csv.DictReader(handle):
+                existing.add(item.get("run_id", ""))
+    if row["run_id"] not in existing:
+        append_csv_row(ledger_path, row, SUPPLEMENTAL_LEDGER_COLUMNS)
+
+
+def _load_completed_run(
+    run_directory: Path,
+    expected: dict,
+    ledger_path: Path,
+) -> dict | None:
+    if not run_directory.exists():
+        return None
+    metadata_path = run_directory / "metadata.json"
+    if not metadata_path.is_file():
+        raise RuntimeError(
+            f"Partial supplemental run directory exists without metadata: {run_directory}. "
+            "Do not overwrite it; inspect and quarantine the incomplete run."
+        )
+    metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+    if metadata.get("status") != "complete":
+        raise RuntimeError("Existing supplemental run is not marked complete.")
+    for key, value in expected.items():
+        if metadata.get(key) != value:
+            raise RuntimeError(
+                f"Existing supplemental run has stale {key!r} provenance. "
+                "Use a separate results directory for the new revision."
+            )
+    for key, filename in (
+        ("checkpoint_sha256", "checkpoint.pt"),
+        ("history_sha256", "history.csv"),
+        ("predictions_sha256", "predictions.npz"),
+    ):
+        path = run_directory / filename
+        if not path.is_file() or sha256_file(path) != metadata.get(key):
+            raise RuntimeError(f"Existing supplemental run artifact {filename} is missing or corrupt.")
+    row = metadata["ledger_row"]
+    _ensure_ledger_row(ledger_path, row)
+    print(f"Verified existing supplemental run {metadata['run_id']}, skipping retraining.")
     return {
-        "checkpoint": root / "checkpoints" / f"{run_id}.pt",
-        "history": root / "history" / f"{run_id}.csv",
-        "metadata": root / "metadata" / f"{run_id}.json",
-        "predictions": root / "preds" / f"{run_id}.npz",
+        "run_id": metadata["run_id"],
+        "status": "already_complete",
+        "metrics": metadata["test_metrics"],
+        "run_directory": str(run_directory),
     }
 
 
-def _assert_new_run(paths: dict[str, Path], ledger: Path, run_id: str) -> None:
-    existing = [str(path) for path in paths.values() if path.exists()]
-    if ledger.is_file():
-        with ledger.open("r", encoding="utf-8", newline="") as handle:
-            rows = [
-                row for row in csv.DictReader(handle)
-                if row.get("run_id") == run_id
-            ]
-        if rows:
-            existing.append(f"{ledger} row for {run_id}")
-    if existing:
-        raise RuntimeError(
-            f"Supplemental run {run_id} already has artifacts: {existing}. "
-            "Inspect and verify the prior run before resuming; this runner never overwrites."
-        )
-
-
-def _rr_file_sha(context: dict, split: str, model_name: str) -> str:
-    if model_name == "multiscale_cnn":
-        return ""
-    item = context["rr_metadata"]["split_artifacts"][split]
-    return str(item["sha256"])
-
-
-def _metadata_digest(context: dict) -> str:
-    from ecgstudy.supplemental import supplemental_metadata_digest
-    return supplemental_metadata_digest(context)
-
-
-def main() -> None:
+def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", default="configs/base.yaml")
-    parser.add_argument("--supplemental-config", default="configs/supplemental.yaml")
-    parser.add_argument("--models", nargs="+", default=None)
-    parser.add_argument("--windows", nargs="+", type=float, default=None)
-    parser.add_argument("--seeds", nargs="+", type=int, default=None)
+    parser.add_argument("--model", choices=SUPPLEMENTAL_MODEL_NAMES, required=True)
+    parser.add_argument("--window", type=float, required=True)
+    parser.add_argument("--seed", type=int, required=True)
+    parser.add_argument(
+        "--learning-rates",
+        default="configs/supplemental_learning_rates.json",
+    )
     args = parser.parse_args()
 
-    context = load_supplemental_context(
-        args.config, args.supplemental_config, require_g1=True, require_rr=True
+    if not math.isfinite(args.window) or args.window <= 0:
+        raise ValueError("window must be a finite positive number.")
+    config = load_yaml(args.config)
+    data_cfg = config["data"]["mitbih"]
+    if tuple(data_cfg["primary_classes"]) != ("N", "S", "V", "F"):
+        raise ValueError("Supplemental runs require the registered four class task.")
+
+    protocol = str(config.get("protocol", "strict_subject"))
+    results_root = Path(config["paths"]["results"])
+    processed_root = Path(config["paths"]["processed_data"])
+    index_path = processed_root / f"mitbih_index_{protocol}.csv"
+    validate_g1_data_approval(args.config, config, index_path)
+    rr_artifacts = validate_rr_feature_artifacts(args.config, config, index_path)
+    g5, g5_path, g5_sha256 = load_supplemental_gates(
+        args.config, config, rr_artifacts, require_approved=True
     )
-    read_supplemental_gate(context, "G2_capacity")
-    read_supplemental_gate(context, "G3_overfit")
-    read_supplemental_gate(
-        context, "G4_approval",
-        expected_status="approved_after_measured_budget_review",
+    learning_rates, learning_rates_sha256 = load_supplemental_learning_rates(
+        args.learning_rates, args.config, rr_artifacts
+    )
+    if learning_rates.get("status") != "validation_selected" or learning_rates.get(
+        "test_records_touched"
+    ) is not False:
+        raise RuntimeError("Supplemental learning rate file is not valid validation only G6 evidence.")
+    if learning_rates.get("g5_report_sha256") != g5_sha256:
+        raise RuntimeError("Supplemental learning rates were selected against a different G5 report.")
+
+    tier = str(g5["approved_tier"])
+    selected_windows = tuple(SUPPLEMENTAL_TIER_WINDOWS[tier])
+    if args.model == "rr_only":
+        if not math.isclose(float(args.window), 3.0):
+            raise ValueError(
+                "RR only has no waveform context length. Its registered reference run is 3 seconds only."
+            )
+    elif not any(math.isclose(float(args.window), value) for value in selected_windows):
+        raise RuntimeError(
+            f"Window {args.window:g}s is not included in the approved G5 tier {tier}."
+        )
+    if args.seed not in (range(5) if tier == "A" else range(3)):
+        raise ValueError(f"Seed {args.seed} is not part of approved G5 tier {tier}.")
+
+    selected_lr = float(learning_rates["models"][args.model]["learning_rate"])
+    run_id = _run_id(args.model, args.window, args.seed, protocol)
+    supplemental_root = results_root / "supplemental"
+    final_directory = supplemental_root / "runs" / run_id
+    ledger_path = _ledger_path(results_root)
+    expected_provenance = {
+        "run_id": run_id,
+        "git_commit": get_git_commit(),
+        "config_sha256": sha256_file(args.config),
+        "rr_feature_metadata_sha256": rr_artifacts["metadata_sha256"],
+        "g5_report_sha256": g5_sha256,
+        "learning_rates_sha256": learning_rates_sha256,
+        "model": args.model,
+        "window_seconds": float(args.window),
+        "seed": int(args.seed),
+        "learning_rate": selected_lr,
+    }
+    existing = _load_completed_run(
+        final_directory, expected_provenance, ledger_path
+    )
+    if existing is not None:
+        print(json.dumps(existing, indent=2, default=str))
+        return
+
+    datasets, input_provenance = build_supplemental_datasets(
+        config, index_path, rr_artifacts, args.model, args.window,
+        split_names=("train", "validation"),
+    )
+    loaders, class_weights, loader_info = build_supplemental_loaders(
+        config, datasets, args.seed
+    )
+    set_seed(args.seed)
+    model = build_supplemental_model(
+        args.model, config, num_classes=len(data_cfg["primary_classes"])
+    )
+    parameters = sum(
+        parameter.numel() for parameter in model.parameters()
+        if parameter.requires_grad
+    )
+    training_cfg = config["training"]
+    hardware = get_hardware_info()
+    trainer = Trainer(
+        model,
+        learning_rate=selected_lr,
+        weight_decay=float(training_cfg["weight_decay"]),
+        class_weights=class_weights,
+        gradient_clip=float(training_cfg["gradient_clip_norm"]),
+        accumulation_steps=loader_info["accumulation_steps"],
+        warmup_fraction=float(training_cfg["warmup_fraction"]),
+        precision=str(training_cfg.get("mixed_precision", "auto")),
     )
 
-    lr_path = supplemental_root(context["base_config"]) / "learning_rates.json"
-    if not lr_path.is_file():
-        raise FileNotFoundError("Validation selected supplemental learning rates are missing.")
-    lr_payload = json.loads(lr_path.read_text(encoding="utf-8"))
-    selected_lrs = validate_supplemental_learning_rate_payload(context, lr_payload)
-
-    models = tuple(args.models) if args.models is not None else context["models"]
-    windows = tuple(float(v) for v in args.windows) if args.windows is not None else context["windows_seconds"]
-    seeds = tuple(int(v) for v in args.seeds) if args.seeds is not None else context["seeds"]
-    if models != context["models"] or windows != context["windows_seconds"] or seeds != context["seeds"]:
-        raise ValueError(
-            "Confirmatory supplemental training requires the complete registered "
-            "three model, four context, five seed matrix. Partial runs are exploratory "
-            "and cannot be launched through this confirmatory runner."
+    supplemental_root.mkdir(parents=True, exist_ok=True)
+    staging_root = supplemental_root / ".staging"
+    staging_root.mkdir(parents=True, exist_ok=True)
+    stage_directory = Path(tempfile.mkdtemp(prefix=f"{run_id}.", dir=staging_root))
+    try:
+        checkpoint_path = stage_directory / "checkpoint.pt"
+        trained = trainer.fit(
+            loaders["train"],
+            loaders["validation"],
+            epochs=int(training_cfg["max_epochs"]),
+            patience=int(training_cfg["early_stopping_patience"]),
+            checkpoint_path=checkpoint_path,
+        )
+        pd.DataFrame(trained["history"]).to_csv(
+            stage_directory / "history.csv", index=False
         )
 
-    base = context["base_config"]
-    training = base["training"]
-    data_cfg = base["data"]["mitbih"]
-    batch_size = int(training.get("micro_batch_size", 32))
-    effective_batch = int(training.get("effective_batch_size", 128))
-    accumulation = max(1, math.ceil(effective_batch / batch_size))
-    normal_cap = int(data_cfg.get("epoch_cap_n", 20000))
-    root = supplemental_root(base)
-    ledger = root / "runs.csv"
-    inventory = read_supplemental_gate(context, "G2_capacity")["models"]
+        # Test data is constructed only after validation has selected the checkpoint.
+        test_datasets, test_input_provenance = build_supplemental_datasets(
+            config, index_path, rr_artifacts, args.model, args.window,
+            split_names=("test",),
+        )
+        test_dataset = test_datasets["test"]
+        test_loader = DataLoader(
+            test_dataset,
+            batch_size=loader_info["batch_size"],
+            shuffle=False,
+            num_workers=int(training_cfg.get("num_workers", 0)),
+            pin_memory=torch.cuda.is_available(),
+        )
+        metrics, outputs = evaluate_classifier(
+            model,
+            test_loader,
+            trainer.device,
+            require_beat_identity=True,
+        )
+        if outputs["y_true"].size != len(test_dataset):
+            raise RuntimeError("Supplemental test predictions do not cover every test beat.")
+        save_predictions(stage_directory / "predictions.npz", outputs)
 
-    for model_name in models:
-        for context_key in supplemental_context_keys(context, model_name):
-            window = supplemental_reference_window(context, model_name, context_key)
-            context_behavior = (
-                "context_invariant"
-                if context_key == "context_independent"
-                else "context_dependent"
+        class_support = {
+            class_name: int(np.sum(outputs["y_true"] == class_id))
+            for class_id, class_name in enumerate(test_dataset.class_names)
+        }
+        f1 = metrics["f1"]
+        row = {
+            "run_id": run_id,
+            "timestamp": utc_timestamp(),
+            "git_commit": get_git_commit(),
+            "config_sha256": expected_provenance["config_sha256"],
+            "rr_feature_metadata_sha256": rr_artifacts["metadata_sha256"],
+            "protocol": protocol,
+            "dataset": "MIT-BIH",
+            "task": "supplemental four class N, S, V, F beat classification",
+            "model": args.model,
+            "window_s": float(args.window),
+            "seed": int(args.seed),
+            "learning_rate": selected_lr,
+            "params": int(parameters),
+            "epochs_run": int(trained["epochs_run"]),
+            "best_epoch": int(trained["best_epoch"]),
+            "val_macro_f1": float(trained["best_val_macro_f1"]),
+            "test_macro_f1_4": float(metrics["macro_f1_4"]),
+            "f1_N": float(f1["N"]),
+            "f1_S": float(f1["S"]),
+            "f1_V": float(f1["V"]),
+            "f1_F": float(f1["F"]),
+            "support_N": class_support["N"],
+            "support_S": class_support["S"],
+            "support_V": class_support["V"],
+            "support_F": class_support["F"],
+            "train_time_s": float(trained["train_time_s"]),
+            "epoch_time_s": float(trained["mean_epoch_time_s"]),
+            "train_throughput_sps": float(trained["mean_train_throughput_sps"]),
+            "gpu": hardware["gpu"],
+            "precision_mode": trained["precision_mode"],
+            "test_examples": int(len(test_dataset)),
+            "run_directory": str(final_directory),
+        }
+        metadata = {
+            **expected_provenance,
+            "status": "complete",
+            "created_at_utc": utc_timestamp(),
+            "protocol": protocol,
+            "primary_classes": list(test_dataset.class_names),
+            "train_examples": int(len(datasets["train"])),
+            "validation_examples": int(len(datasets["validation"])),
+            "test_examples": int(len(test_dataset)),
+            "test_records": sorted(set(int(value) for value in outputs["records"])),
+            "test_subjects": sorted(set(str(value) for value in outputs["subject_groups"])),
+            "test_class_support": class_support,
+            "test_metrics": metrics,
+            "training": trained,
+            "hardware": hardware,
+            "model_capacity": {
+                "model_name": model.model_name,
+                "trainable_parameters": int(parameters),
+            },
+            "input_provenance": {
+                **input_provenance,
+                "test": test_input_provenance,
+            },
+            "rr_feature_semantics": {
+                "uses_rr_features": bool(input_provenance["uses_rr"]),
+                "uses_waveform": bool(input_provenance["uses_waveform"]),
+                "uses_following_rr": True,
+                "causal": False,
+                "deployment_status": "oracle, offline, annotation assisted",
+            } if input_provenance["uses_rr"] else {
+                "uses_rr_features": False,
+                "uses_waveform": True,
+            },
+            "g1_approval_sha256": sha256_file(
+                results_root / "gates" / "G1_data_approval.json"
+            ),
+            "g5_report_sha256": g5_sha256,
+            "learning_rates_sha256": learning_rates_sha256,
+            "checkpoint_sha256": sha256_file(checkpoint_path),
+            "history_sha256": sha256_file(stage_directory / "history.csv"),
+            "predictions_sha256": sha256_file(stage_directory / "predictions.npz"),
+            "ledger_row": row,
+        }
+        write_json_atomic(stage_directory / "metadata.json", metadata)
+
+        final_directory.parent.mkdir(parents=True, exist_ok=True)
+        if final_directory.exists():
+            raise FileExistsError(
+                f"Supplemental run directory appeared during training: {final_directory}"
             )
-            for seed in seeds:
-                run_label = (
-                    "context_independent"
-                    if context_key == "context_independent"
-                    else f"{window:g}s"
-                )
-                run_id = f"supplemental_{model_name}_{run_label}_seed{seed}_{context['protocol']}"
-                paths = _artifact_paths(root, run_id)
-                _assert_new_run(paths, ledger, run_id)
-                set_seed(seed)
+        os.replace(stage_directory, final_directory)
+        _ensure_ledger_row(ledger_path, row)
+        print(json.dumps({
+            "run_id": run_id,
+            "status": "complete",
+            "metrics": metrics,
+            "checkpoint": str(final_directory / "checkpoint.pt"),
+            "predictions": str(final_directory / "predictions.npz"),
+            "metadata": str(final_directory / "metadata.json"),
+        }, indent=2, default=str))
+    except Exception:
+        shutil.rmtree(stage_directory, ignore_errors=True)
+        raise
 
-                train_ds = build_supplemental_dataset(context, model_name, "train", window)
-                validation_ds = build_supplemental_dataset(
-                    context, model_name, "validation", window
-                )
-                train_loader = build_supplemental_loader(
-                    train_ds, base, shuffle=True, seed=seed
-                )
-                validation_loader = build_supplemental_loader(
-                    validation_ds, base, shuffle=False, seed=seed
-                )
-                class_weights = inverse_frequency_weights(
-                    train_ds.labels,
-                    len(context["primary_classes"]),
-                    float(training.get("class_weight_clip", 20.0)),
-                    normal_cap=normal_cap,
-                )
-                model = build_supplemental_model_for_context(context, model_name)
-                capacity = inventory[model_name]
-                parameters = int(sum(
-                    parameter.numel() for parameter in model.parameters()
-                    if parameter.requires_grad
-                ))
-                if parameters != int(capacity["trainable_parameters"]):
-                    raise RuntimeError(
-                        f"Supplemental model capacity changed for {model_name}: "
-                        f"run={parameters}, G2={capacity['trainable_parameters']}."
-                    )
 
-                checkpoint = paths["checkpoint"]
-                trainer = Trainer(
-                    model,
-                    learning_rate=selected_lrs[model_name],
-                    weight_decay=float(training["weight_decay"]),
-                    class_weights=class_weights,
-                    gradient_clip=float(training["gradient_clip_norm"]),
-                    accumulation_steps=accumulation,
-                    warmup_fraction=float(training["warmup_fraction"]),
-                    precision=str(training.get("mixed_precision", "auto")),
-                )
-                trained = trainer.fit(
-                    train_loader,
-                    validation_loader,
-                    epochs=int(training["max_epochs"]),
-                    patience=int(training["early_stopping_patience"]),
-                    checkpoint_path=checkpoint,
-                )
-
-                paths["history"].parent.mkdir(parents=True, exist_ok=True)
-                temporary_history = paths["history"].with_suffix(".csv.tmp")
-                pd.DataFrame(trained["history"]).to_csv(temporary_history, index=False)
-                temporary_history.replace(paths["history"])
-
-                # The test dataset is instantiated only after validation has selected
-                # and restored the best checkpoint.
-                test_ds = build_supplemental_dataset(context, model_name, "test", window)
-                test_loader = build_supplemental_loader(
-                    test_ds, base, shuffle=False, seed=seed
-                )
-                metrics, outputs = evaluate_classifier(
-                    model, test_loader, trainer.device, require_beat_identity=True
-                )
-                temporary_predictions = paths["predictions"].with_name(
-                    f"{paths['predictions'].stem}.tmp.npz"
-                )
-                save_predictions(temporary_predictions, outputs)
-                temporary_predictions.replace(paths["predictions"])
-
-                metadata = {
-                    "run_id": run_id,
-                    "git_commit": context["git_commit"],
-                    "base_config_sha256": context["base_config_sha256"],
-                    "supplemental_config_sha256": context["supplemental_config_sha256"],
-                    "protocol": context["protocol"],
-                    "model": model_name,
-                    "model_name": model.model_name,
-                    "architecture": type(model).__name__,
-                    "window_seconds": (
-                        None if context_key == "context_independent" else float(window)
-                    ),
-                    "context_key": context_key,
-                    "context_behavior": context_behavior,
-                    "training_reference_window_seconds": float(window),
-                    "seed": seed,
-                    "learning_rate": selected_lrs[model_name],
-                    "class_names": list(context["primary_classes"]),
-                    "input_mode": {
-                        "waveform": capacity["uses_waveform"],
-                        "rr_features": capacity["uses_rr_features"],
-                        "waveform_loaded": capacity["uses_waveform"],
-                    },
-                    "parameter_capacity": capacity,
-                    "rr_feature_metadata_sha256": _metadata_digest(context),
-                    "rr_feature_file_sha256": _rr_file_sha(context, "train", model_name),
-                    "rr_feature_files": (
-                        {
-                            split: _rr_file_sha(context, split, model_name)
-                            for split in ("train", "validation", "test")
-                        }
-                        if capacity["uses_rr_features"] else {}
-                    ),
-                    "rr_deployment_status": (
-                        context["rr_metadata"]["deployment_status"]
-                        if capacity["uses_rr_features"] else "not_used"
-                    ),
-                    "test_examples": len(test_ds),
-                    "test_support": metrics["support"],
-                    "training": trained,
-                    "checkpoint": str(checkpoint),
-                    "history": str(paths["history"]),
-                    "predictions": str(paths["predictions"]),
-                    "hardware": get_hardware_info(),
-                }
-                write_json_atomic(paths["metadata"], metadata)
-
-                length_samples = (
-                    0 if context_key == "context_independent"
-                    else int(round(window * data_cfg["sampling_rate"]))
-                )
-                patch = int(base["model"].get("patch_size", 8))
-                tokens = (
-                    0 if context_key == "context_independent"
-                    else int(math.ceil(length_samples / patch))
-                )
-                f1 = metrics["f1"]
-                precision = metrics["precision"]
-                recall = metrics["recall"]
-                row = {
-                    "run_id": run_id,
-                    "timestamp": utc_timestamp(),
-                    "git_commit": context["git_commit"],
-                    "protocol": context["protocol"],
-                    "dataset": "MIT-BIH",
-                    "task": "supplemental four class N/S/V/F beat classification",
-                    "model": model_name,
-                    "model_display_name": model.model_name,
-                    "architecture": type(model).__name__,
-                    "window_s": context_key,
-                    "context_behavior": context_behavior,
-                    "sampling_rate_hz": int(data_cfg["sampling_rate"]),
-                    "length_samples": length_samples,
-                    "tokens": tokens,
-                    "patch": (0 if context_key == "context_independent" else patch),
-                    "seed": seed,
-                    "lr": selected_lrs[model_name],
-                    "effective_batch": effective_batch,
-                    "params": parameters,
-                    "epochs_run": trained["epochs_run"],
-                    "best_epoch": trained["best_epoch"],
-                    "val_macro_f1": trained["best_val_macro_f1"],
-                    "test_macro_f1_4": metrics["macro_f1_4"],
-                    "f1_N": f1["N"], "f1_S": f1["S"], "f1_V": f1["V"], "f1_F": f1["F"],
-                    "prec_N": precision["N"], "prec_S": precision["S"],
-                    "prec_V": precision["V"], "prec_F": precision["F"],
-                    "rec_N": recall["N"], "rec_S": recall["S"],
-                    "rec_V": recall["V"], "rec_F": recall["F"],
-                    "support_N": metrics["support"]["N"],
-                    "support_S": metrics["support"]["S"],
-                    "support_V": metrics["support"]["V"],
-                    "support_F": metrics["support"]["F"],
-                    "train_time_s": trained["train_time_s"],
-                    "epoch_time_s": trained["mean_epoch_time_s"],
-                    "train_epoch_time_s": trained["mean_train_epoch_time_s"],
-                    "train_samples_per_epoch": trained["mean_samples_per_epoch"],
-                    "train_throughput_sps": trained["mean_train_throughput_sps"],
-                    "gpu": get_hardware_info()["gpu"],
-                    "precision_mode": trained["precision_mode"],
-                    "uses_waveform": capacity["uses_waveform"],
-                    "uses_rr_features": capacity["uses_rr_features"],
-                    "rr_deployment_status": metadata["rr_deployment_status"],
-                    "rr_feature_metadata_sha256": metadata["rr_feature_metadata_sha256"],
-                    "base_config_sha256": context["base_config_sha256"],
-                    "supplemental_config_sha256": context["supplemental_config_sha256"],
-                }
-                append_csv_row(ledger, row, SUPPLEMENTAL_RUN_COLUMNS)
-                print(run_id, metrics["macro_f1_4"], trained["best_val_macro_f1"])
+def _ensure_ledger_row(ledger_path: Path, row: dict) -> None:
+    existing = set()
+    if ledger_path.is_file():
+        with ledger_path.open("r", encoding="utf-8", newline="") as handle:
+            for item in csv.DictReader(handle):
+                existing.add(item.get("run_id", ""))
+    if row["run_id"] not in existing:
+        from ecgstudy.utils import append_csv_row
+        append_csv_row(ledger_path, row, SUPPLEMENTAL_LEDGER_COLUMNS)
 
 
 if __name__ == "__main__":
