@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -168,7 +169,7 @@ def test_synthetic_mitbih_runner_builds_test_loader_after_validation_checkpoint(
 
     learning_rate_dir = config_dir
     (learning_rate_dir / "learning_rates.json").write_text(
-        yaml.safe_dump({
+        json.dumps({
             "git_commit": "synthetic_test_revision",
             "config_sha256": sha256_file(config_path),
             "models": {"bilstm": {"learning_rate": 0.001}},
