@@ -52,6 +52,7 @@ def test_supplemental_capacity_inventory_is_separate_and_reports_input_modes():
             }
         },
         "primary_classes": ("N", "S", "V", "F"),
+        "context_independent_models": ("rr_only",),
     }
     inventory = supplemental_capacity_inventory(context)
     assert set(inventory) == set(SUPPLEMENTAL_MODEL_NAMES)
@@ -61,6 +62,9 @@ def test_supplemental_capacity_inventory_is_separate_and_reports_input_modes():
     assert inventory["multiscale_cnn_rr"]["uses_rr_features"] is True
     assert inventory["rr_only"]["uses_waveform"] is False
     assert inventory["rr_only"]["uses_rr_features"] is True
+    assert inventory["multiscale_cnn"]["context_behavior"] == "context_dependent"
+    assert inventory["multiscale_cnn_rr"]["context_behavior"] == "context_dependent"
+    assert inventory["rr_only"]["context_behavior"] == "context_invariant"
     assert all(row["trainable_parameters"] > 0 for row in inventory.values())
     assert all(row["num_classes"] == 4 for row in inventory.values())
 
