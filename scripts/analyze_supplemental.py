@@ -86,7 +86,11 @@ def _load_primary_run(
     predictions = _load_npz(predictions_path)
     if int(metadata.get("test_examples", -1)) != predictions["y_true"].size:
         raise RuntimeError(f"Primary run {run_id} prediction archive is incomplete.")
-    return predictions, sha256_file(predictions_path)
+    capacity = metadata.get("selected_model_capacity", {})
+    parameters = int(capacity.get("trainable_parameters", -1))
+    if parameters < 1:
+        raise RuntimeError(f"Primary run {run_id} lacks its selected model parameter count.")
+    return predictions, sha256_file(predictions_path), parameters
 
 
 def _load_supplemental_run(
@@ -118,6 +122,12 @@ def _load_supplemental_run(
         raise RuntimeError(f"Supplemental run {run_id} uses a different base configuration.")
     if metadata.get("rr_feature_metadata_sha256") != expected_rr_sha256:
         raise RuntimeError(f"Supplemental run {run_id} uses different RR feature artifacts.")
+    if metadata.get("g5_report_sha256") != expected_g5_sha256:
+        raise RuntimeError(f"Supplemental run {run_id} uses stale G5 approval evidence.")
+    if metadata.get("learning_rates_sha256") != expected_learning_rates_sha256:
+        raise RuntimeError(f"Supplemental run {run_id} uses stale supplemental learning rates.")
+    if metadata.get("g1_approval_sha256") != expected_g1_sha256:
+        raise RuntimeError(f"Supplemental run {run_id} uses a different G1 data approval.")
     if metadata.get("status") != "complete":
         raise RuntimeError(f"Supplemental run {run_id} is not marked complete.")
     predictions_path = run_directory / "predictions.npz"
@@ -128,7 +138,10 @@ def _load_supplemental_run(
         raise RuntimeError(f"Supplemental checkpoint for {run_id} is corrupt or stale.")
     if sha256_file(predictions_path) != metadata.get("predictions_sha256"):
         raise RuntimeError(f"Supplemental predictions for {run_id} are corrupt or stale.")
-    return predictions, sha256_file(predictions_path)
+    parameters = int(metadata.get("model_capacity", {}).get("trainable_parameters", -1))
+    if parameters < 1:
+        raise RuntimeError(f"Supplemental run {run_id} lacks its trainable parameter count.")
+    return predictions, sha256_file(predictions_path), parameters
 
 
 def _compare_seeded_runs(
@@ -251,26 +264,32 @@ def build_supplemental_comparisons(
     rows = []
     prediction_hashes: dict[str, str] = {}
 
+    parameter_counts: dict[str, dict[int, int]] = {}
+
     def load_primary(model, window):
         values = {}
+        parameter_counts[f"primary:{model}:{window:g}s"] = {}
         for run_seed in seeds:
-            result, digest = _load_primary_run(
+            result, digest, parameter_count = _load_primary_run(
                 results_root, model, window, run_seed, protocol,
                 expected_commit, config_hash,
             )
             values[run_seed] = result
+            parameter_counts[f"primary:{model}:{window:g}s"][run_seed] = parameter_count
             prediction_hashes[_primary_run_id(model, window, run_seed, protocol)] = digest
         return values
 
     def load_supplemental(model, window):
         values = {}
+        parameter_counts[f"supplemental:{model}:{window:g}s"] = {}
         for run_seed in seeds:
-            result, digest = _load_supplemental_run(
+            result, digest, parameter_count = _load_supplemental_run(
                 results_root, model, window, run_seed, protocol,
                 expected_commit, config_hash, rr_hash,
                 g5_hash, learning_rate_hash, g1_hash,
             )
             values[run_seed] = result
+            parameter_counts[f"supplemental:{model}:{window:g}s"][run_seed] = parameter_count
             prediction_hashes[_supplemental_run_id(model, window, run_seed, protocol)] = digest
         return values
 
@@ -281,8 +300,18 @@ def build_supplemental_comparisons(
         model_b_name,
         predictions_a,
         predictions_b,
+        parameters_a,
+        parameters_b,
         comparison_seed,
     ):
+        parameter_values_a = set(parameters_a.values())
+        parameter_values_b = set(parameters_b.values())
+        if len(parameter_values_a) != 1 or len(parameter_values_b) != 1:
+            raise RuntimeError(
+                f"Model parameter counts change across seeds for {comparison_name} at {window:g}s."
+            )
+        parameter_count_a = int(next(iter(parameter_values_a)))
+        parameter_count_b = int(next(iter(parameter_values_b)))
         result = _compare_seeded_runs(
             predictions_a,
             predictions_b,
@@ -299,6 +328,9 @@ def build_supplemental_comparisons(
             "comparison": comparison_name,
             "model_a": model_a_name,
             "model_b": model_b_name,
+            "params_a": parameter_count_a,
+            "params_b": parameter_count_b,
+            "parameter_ratio_b_to_a": float(parameter_count_b / parameter_count_a),
             "estimate_a": result["estimate_a"],
             "estimate_b": result["estimate_b"],
             "difference_a_minus_b": result["difference"],
@@ -310,10 +342,14 @@ def build_supplemental_comparisons(
             "n_seeds": result["n_seeds"],
             "n_patients": result["n_groups"],
             "n_test_beats": result["test_beats"],
-            "class_subject_support": json.dumps(result["class_subject_support"], sort_keys=True),
-            "bootstrap_absent_class_fraction": json.dumps(
-                result["bootstrap_absent_class_fraction"], sort_keys=True
-            ),
+            "class_subject_support": json.dumps({
+                AAMI_MACRO_CLASSES[int(key)]: value
+                for key, value in result["class_subject_support"].items()
+            }, sort_keys=True),
+            "bootstrap_absent_class_fraction": json.dumps({
+                AAMI_MACRO_CLASSES[int(key)]: value
+                for key, value in result["bootstrap_absent_class_fraction"].items()
+            }, sort_keys=True),
             "n_resamples": result["n_resamples"],
             "inference_status": "exploratory_only",
             "test_prediction_identity": "exactly aligned by record, sample, subject, and target",
@@ -332,6 +368,8 @@ def build_supplemental_comparisons(
                 "multiscale_cnn",
                 primary,
                 cnn,
+                parameter_counts[f"primary:{primary_model}:{window:g}s"],
+                parameter_counts[f"supplemental:multiscale_cnn:{window:g}s"],
                 seed + counter,
             )
             counter += 1
@@ -342,6 +380,8 @@ def build_supplemental_comparisons(
             "multiscale_cnn",
             cnn_rr,
             cnn,
+            parameter_counts[f"supplemental:multiscale_cnn_rr:{window:g}s"],
+            parameter_counts[f"supplemental:multiscale_cnn:{window:g}s"],
             seed + counter,
         )
         counter += 1
@@ -356,6 +396,8 @@ def build_supplemental_comparisons(
         "multiscale_cnn",
         rr_only,
         cnn_3s,
+        parameter_counts["supplemental:rr_only:3s"],
+        parameter_counts["supplemental:multiscale_cnn:3s"],
         seed + counter,
     )
     counter += 1
@@ -366,6 +408,8 @@ def build_supplemental_comparisons(
         "multiscale_cnn_rr",
         rr_only,
         cnn_rr_3s,
+        parameter_counts["supplemental:rr_only:3s"],
+        parameter_counts["supplemental:multiscale_cnn_rr:3s"],
         seed + counter,
     )
 
@@ -394,6 +438,15 @@ def build_supplemental_comparisons(
             "They are not deployable real time features."
         ),
         "prediction_sha256": prediction_hashes,
+        "parameter_counts_by_run_family": {
+            key: {str(seed_id): value for seed_id, value in mapping.items()}
+            for key, mapping in parameter_counts.items()
+        },
+        "parameter_matching_note": (
+            "The supplemental controls are not parameter matched to the primary models. "
+            "Parameter counts are reported for every comparison and should be considered "
+            "when interpreting performance differences."
+        ),
     }
     return frame, summary
 
