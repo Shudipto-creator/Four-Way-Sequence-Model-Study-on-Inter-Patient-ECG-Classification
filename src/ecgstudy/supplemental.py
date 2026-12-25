@@ -514,7 +514,11 @@ def supplemental_context_keys(context: dict, model_name: str) -> tuple[str, ...]
         raise ValueError(f"Unknown supplemental model {model_name!r}.")
     if model_name in context["context_independent_models"]:
         return ("context_independent",)
-    return tuple(format(float(value), "g") for value in context["windows_seconds"])
+    windows = context.get("windows_seconds")
+    if windows is None:
+        supplemental_config = context.get("supplemental_config", {})
+        windows = supplemental_config.get("windows_seconds", SUPPLEMENTAL_WINDOWS)
+    return tuple(format(float(value), "g") for value in windows)
 
 
 def supplemental_reference_window(context: dict, model_name: str, context_key: str) -> float:
